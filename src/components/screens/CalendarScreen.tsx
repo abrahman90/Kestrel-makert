@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar as CalendarIcon, ChevronDown, ChevronUp } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { ImpactLevel } from '../../types/market';
-import { EmptyState, Panel, SegmentedTabs, Select } from '../ui/DesignSystem';
+import { Button, EmptyState, Panel, SegmentedTabs, Select } from '../ui/DesignSystem';
 
 type ImpactFilter = 'All' | ImpactLevel;
 
@@ -40,11 +40,28 @@ function ImpactBars({ level }: { level: ImpactLevel }) {
 }
 
 export function CalendarScreen() {
-  const { economicEvents } = usePlatform();
+  const { economicEvents, refreshCalendar } = usePlatform();
   const [impactFilter, setImpactFilter] = useState<ImpactFilter>('All');
   const [currencyFilter, setCurrencyFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('All');
+  const [rangeDays, setRangeDays] = useState<'7' | '14' | '30'>('7');
+  const [loading, setLoading] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const loadRange = async (days: '7' | '14' | '30') => {
+    setRangeDays(days);
+    setDateFilter('All');
+    setLoading(true);
+    try {
+      const today = new Date();
+      const from = today.toISOString().slice(0, 10);
+      const toDate = new Date(today.getTime() + Number(days) * 86400 * 1000);
+      const to = toDate.toISOString().slice(0, 10);
+      await refreshCalendar(from, to);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const currencies = useMemo(
     () => ['All', ...Array.from(new Set(economicEvents.map((e) => e.currency)))],
@@ -78,6 +95,19 @@ export function CalendarScreen() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Calendar lookahead window"
+            value={rangeDays}
+            onChange={(e) => loadRange(e.target.value as '7' | '14' | '30')}
+          >
+            <option value="7">Next 7 Days</option>
+            <option value="14">Next 14 Days</option>
+            <option value="30">Next 30 Days</option>
+          </Select>
+          <Button variant="ghost" onClick={() => loadRange(rangeDays)} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Syncing...' : 'Refresh'}
+          </Button>
           <SegmentedTabs
             value={impactFilter}
             onChange={setImpactFilter}

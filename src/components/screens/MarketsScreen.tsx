@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, CandlestickChart, Search, Star } from 'lucide-react';
+import { Activity, CandlestickChart, RefreshCw, Search, Star } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { MarketCategory } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
 import {
+  Button,
   Input,
   Panel,
   PriceChangeText,
@@ -11,6 +12,7 @@ import {
   SignalLabel,
   Sparkline,
 } from '../ui/DesignSystem';
+import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
 
 const CAT_OPTIONS: { value: MarketCategory; label: string }[] = [
   { value: 'All', label: 'All Markets' },
@@ -31,9 +33,20 @@ export function MarketsScreen() {
     watchlists,
     activeWatchlistId,
     addSymbolToWatchlist,
+    refreshMarketData,
   } = usePlatform();
 
   const [search, setSearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshMarketData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -48,7 +61,7 @@ export function MarketsScreen() {
     });
   }, [instruments, globalCategory, search]);
 
-  const activeWatchlist = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+  const activeWatchlist = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0] ?? null;
 
   return (
     <div className="p-4 lg:p-6 space-y-4 max-w-[1600px] mx-auto">
@@ -63,6 +76,10 @@ export function MarketsScreen() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Syncing...' : 'Refresh'}
+          </Button>
           <div className="relative w-56">
             <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5" />
             <Input
@@ -95,7 +112,7 @@ export function MarketsScreen() {
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {filtered.map((inst) => {
-                const inWatchlist = activeWatchlist.symbols.includes(inst.symbol);
+                const inWatchlist = activeWatchlist?.symbols.includes(inst.symbol) ?? false;
                 return (
                   <tr
                     key={inst.symbol}
@@ -103,14 +120,19 @@ export function MarketsScreen() {
                     className="hover:bg-[var(--bg-panel)]/70 transition-colors cursor-pointer"
                   >
                     <td className="px-4 py-2.5">
-                      <div className="font-mono font-semibold text-[var(--text-primary)]">{inst.symbol}</div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-[160px]">
-                        {inst.name}
+                      <div className="flex items-center gap-2.5">
+                        <InstrumentLogo symbol={inst.symbol} category={inst.category} size={22} />
+                        <div>
+                          <div className="font-mono font-semibold text-[var(--text-primary)]">{inst.symbol}</div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-[160px]">
+                            {inst.name}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="px-3 py-2.5 text-[var(--text-secondary)]">
                       <div>{inst.category}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">{inst.exchange}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{getInstrumentServerName(inst)}</div>
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-[var(--text-primary)]">
                       {formatPrice(inst.price, inst.decimals)}
@@ -153,18 +175,20 @@ export function MarketsScreen() {
                         >
                           <Activity className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          title={inWatchlist ? 'In active watchlist' : `Add to ${activeWatchlist.name}`}
-                          onClick={() => addSymbolToWatchlist(activeWatchlist.id, inst.symbol)}
-                          className={`p-1.5 rounded cursor-pointer ${
-                            inWatchlist
-                              ? 'text-[#F0B90B]'
-                              : 'text-[var(--text-secondary)] hover:text-[#F0B90B] hover:bg-[#F0B90B]/10'
-                          }`}
-                        >
-                          <Star className="w-3.5 h-3.5" fill={inWatchlist ? 'currentColor' : 'none'} />
-                        </button>
+                        {activeWatchlist && (
+                          <button
+                            type="button"
+                            title={inWatchlist ? 'In active watchlist' : `Add to ${activeWatchlist.name}`}
+                            onClick={() => addSymbolToWatchlist(activeWatchlist.id, inst.symbol)}
+                            className={`p-1.5 rounded cursor-pointer ${
+                              inWatchlist
+                                ? 'text-[#F0B90B]'
+                                : 'text-[var(--text-secondary)] hover:text-[#F0B90B] hover:bg-[#F0B90B]/10'
+                            }`}
+                          >
+                            <Star className="w-3.5 h-3.5" fill={inWatchlist ? 'currentColor' : 'none'} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

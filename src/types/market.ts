@@ -110,6 +110,9 @@ export type DrawingTool =
 
 export type LineStyle = 'solid' | 'dashed' | 'dotted';
 export type TextAlign = 'left' | 'center' | 'right';
+export type TextVAlign = 'top' | 'middle' | 'bottom';
+export type MagnetMode = 'off' | 'weak' | 'strong';
+export type CursorMode = 'cross' | 'arrow' | 'eraser';
 
 export interface FibLevelConfig {
   ratio: number;
@@ -121,12 +124,17 @@ export interface PositionDrawingData {
   entryPrice: number;
   takeProfit: number;
   stopLoss: number;
+  startTime?: number; // Unix timestamp in seconds (canonical time coordinate)
+  endTime?: number; // Unix timestamp in seconds (canonical time coordinate)
   startIndex: number;
   endIndex: number;
   positionSize: number;
   profitColor: string;
   lossColor: string;
   entryColor: string;
+  showPriceLabels?: boolean;
+  compactStats?: boolean;
+  alwaysShowStats?: boolean;
 }
 
 export interface ChartDrawing {
@@ -136,7 +144,7 @@ export interface ChartDrawing {
   category: DrawingCategoryId;
   name: string;
   groupName: string;
-  points: { index: number; price: number }[];
+  points: { index: number; price: number; time?: number }[];
   color: string;
   fillColor?: string;
   fillOpacity?: number;
@@ -147,18 +155,200 @@ export interface ChartDrawing {
   fontFamily?: string;
   fontSize?: number;
   textAlign?: TextAlign;
+  textVAlign?: TextVAlign;
   backgroundColor?: string;
   borderColor?: string;
   extendLeft?: boolean;
   extendRight?: boolean;
+  showBorder?: boolean;
+  showBackground?: boolean;
+  showMiddleLine?: boolean;
+  middleLineColor?: string;
+  middleLineWidth?: number;
+  middleLineStyle?: LineStyle;
   visible: boolean;
   visibleIntervals?: Timeframe[];
   locked: boolean;
   text?: string;
+  labelText?: string;
   showLabels?: boolean;
   fibLevels?: FibLevelConfig[];
   tableRows?: string[][];
   positionData?: PositionDrawingData;
+  version?: number;
+  layoutId?: string;
+}
+
+export interface LayoutVisibleRange {
+  fromTime?: number;
+  toTime?: number;
+  visibleCount?: number;
+  rightOffset?: number;
+}
+
+export interface LayoutPairState {
+  timeframe: Timeframe;
+  visibleRange?: LayoutVisibleRange;
+}
+
+export interface LayoutIndicatorEntry {
+  id: IndicatorConfig['id'];
+  enabled: boolean;
+  color?: string;
+  params?: Record<string, number>;
+}
+
+export interface ChartLayoutSettingsData {
+  chartTheme?: 'light' | 'dark';
+  timezone?: string;
+  scaleMode?: 'normal' | 'log' | 'percent';
+  autoScale?: boolean;
+  rightOffsetBars?: number;
+  showGrid?: boolean;
+  showPriceLine?: boolean;
+  showVolume?: boolean;
+  favoriteTimeframes?: Timeframe[];
+  colorByPrevClose?: boolean;
+  bodyVisible?: boolean;
+  borderVisible?: boolean;
+  wickVisible?: boolean;
+  bodyUp?: string;
+  bodyDown?: string;
+  borderUp?: string;
+  borderDown?: string;
+  wickUp?: string;
+  wickDown?: string;
+  pricePrecision?: 'default' | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  statusLogo?: boolean;
+  statusTitleMode?: 'name' | 'description' | 'ticker';
+  statusMarketOpen?: boolean;
+  statusOhlc?: boolean;
+  statusBarChange?: boolean;
+  statusVolume?: boolean;
+  statusLastDayChange?: boolean;
+  statusBuySell?: boolean;
+  statusIndicatorTitles?: boolean;
+  statusIndicatorInputs?: boolean;
+  statusIndicatorValues?: boolean;
+  scaleCurrencyAndUnit?: 'always' | 'hover' | 'hidden';
+  scaleModesVisibility?: 'always' | 'hover' | 'hidden';
+  lockPriceToBarRatio?: boolean;
+  priceToBarRatio?: number;
+  scalesPlacement?: 'auto' | 'left' | 'right';
+  noOverlappingLabels?: boolean;
+  showPlusButton?: boolean;
+  showCountdown?: boolean;
+  symbolPriceLabelMode?: 'name_value_line' | 'value_line' | 'hidden';
+  symbolPriceLineColor?: string;
+  prevDayCloseMode?: 'hidden' | 'line' | 'label';
+  prevDayCloseColor?: string;
+  backgroundType?: 'solid' | 'gradient';
+  backgroundColor?: string;
+  backgroundGradientEnd?: string;
+  vertGridVisible?: boolean;
+  vertGridColor?: string;
+  horzGridVisible?: boolean;
+  horzGridColor?: string;
+  crosshairColor?: string;
+  crosshairStyle?: LineStyle;
+  watermarkMode?: 'hidden' | 'symbol' | 'replay';
+  watermarkColor?: string;
+  scaleTextColor?: string;
+  scaleFontSize?: number;
+  scaleLinesColor?: string;
+  navigationButtonsVisibility?: 'always' | 'hover' | 'hidden';
+  paneButtonsVisibility?: 'always' | 'hover' | 'hidden';
+  tradingBuySellButtons?: boolean;
+  tradingShowPositions?: boolean;
+  tradingShowOrders?: boolean;
+  tradingExecutionMarkers?: boolean;
+  alertLinesVisible?: boolean;
+  alertLineColor?: string;
+  alertOnlyActive?: boolean;
+  alertVolumeEnabled?: boolean;
+  alertVolumeLevel?: number;
+  alertAutoHideToasts?: boolean;
+  eventsIdeasMode?: 'all' | 'following' | 'hidden';
+  sessionBreaksVisible?: boolean;
+  sessionBreaksColor?: string;
+  sessionBreaksStyle?: LineStyle;
+  eventsEconomicVisible?: boolean;
+  eventsEconomicOnlyFuture?: boolean;
+  eventsEconomicBreaksColor?: string;
+  eventsLatestNews?: boolean;
+  eventsNewsNotification?: boolean;
+}
+
+export interface ChartLayoutUiData {
+  rightPanelOpen?: boolean;
+  rightPanelTab?: 'market' | 'objects';
+  objectTreeOpen?: boolean;
+  hideAllDrawings?: boolean;
+  lockAllDrawings?: boolean;
+  crosshairEnabled?: boolean;
+}
+
+export interface ChartLayoutData {
+  schemaVersion: number;
+  pairs: string[];
+  activePair?: string;
+  pairStates?: Record<string, LayoutPairState>;
+  chartType?: ChartStyle;
+  indicators?: LayoutIndicatorEntry[];
+  settings?: ChartLayoutSettingsData;
+  ui?: ChartLayoutUiData;
+}
+
+export interface ChartLayoutSummaryDto {
+  id: string;
+  name: string;
+  updatedAt: string;
+  pairCount: number;
+  isLastOpened: boolean;
+  version: number;
+  autoSave: boolean;
+}
+
+export interface ChartLayoutDto {
+  id: string;
+  name: string;
+  data: ChartLayoutData;
+  version: number;
+  autoSave: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LayoutShareDto {
+  id: string;
+  layoutId: string;
+  snapshotMode: boolean;
+  createdAt: string;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  active: boolean;
+}
+
+export interface CreatedLayoutShareDto {
+  id: string;
+  layoutId: string;
+  token: string;
+  sharePath: string;
+  snapshotMode: boolean;
+  createdAt: string;
+  expiresAt?: string | null;
+}
+
+export type BackendChartDrawingDto = Omit<ChartDrawing, 'points'> & {
+  points: { time?: number; price: number; index?: number }[];
+};
+
+export interface SharedLayoutSnapshotDto {
+  name: string;
+  data: ChartLayoutData;
+  drawings: BackendChartDrawingDto[];
+  snapshotMode: boolean;
+  updatedAt: string;
 }
 
 export interface DrawingTemplateConfig {
@@ -172,10 +362,18 @@ export interface DrawingTemplateConfig {
   fontFamily?: string;
   fontSize?: number;
   textAlign?: TextAlign;
+  textVAlign?: TextVAlign;
+  text?: string;
   backgroundColor?: string;
   borderColor?: string;
   extendLeft?: boolean;
   extendRight?: boolean;
+  showBorder?: boolean;
+  showBackground?: boolean;
+  showMiddleLine?: boolean;
+  middleLineColor?: string;
+  middleLineWidth?: number;
+  middleLineStyle?: LineStyle;
   showLabels?: boolean;
   fibLevels?: FibLevelConfig[];
   visibleIntervals?: Timeframe[];
@@ -184,6 +382,9 @@ export interface DrawingTemplateConfig {
     lossColor: string;
     entryColor: string;
     positionSize?: number;
+    showPriceLabels?: boolean;
+    compactStats?: boolean;
+    alwaysShowStats?: boolean;
   };
 }
 
@@ -206,6 +407,8 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  dataSource?: string;
+  quoteAgeSeconds?: number | null;
 }
 
 export interface Instrument {
@@ -234,6 +437,13 @@ export interface Instrument {
   maSignal: 'Strong Buy' | 'Buy' | 'Neutral' | 'Sell' | 'Strong Sell';
   sectorOrBase: string;
   sparkline: number[];
+  dataState?: 'LIVE' | 'POLLED' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'UNAVAILABLE';
+  dataStatus?: 'LIVE' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'UNAVAILABLE';
+  providerName?: string;
+  lastUpdatedAt?: string | null;
+  delaySeconds?: number | null;
+  dataSource?: string;
+  quoteAgeSeconds?: number | null;
 }
 
 export interface IndicatorConfig {
@@ -254,7 +464,7 @@ export interface WatchlistGroup {
 
 export type AlertCondition = 'Crossing' | 'Crossing Up' | 'Crossing Down' | 'Greater Than' | 'Less Than';
 
-export type AlertStatus = 'Active' | 'Triggered' | 'Expired';
+export type AlertStatus = 'Active' | 'Triggered' | 'Expired' | 'Cancelled';
 
 export interface PriceAlert {
   id: string;
@@ -268,6 +478,8 @@ export interface PriceAlert {
   triggeredAt?: string;
   expiresAt: string;
   note?: string;
+  repeatMode?: string;
+  version?: number;
 }
 
 export interface NewsArticle {
@@ -282,7 +494,17 @@ export interface NewsArticle {
   readTime: string;
   relatedSymbols: string[];
   imageUrl?: string;
+  url?: string;
   sentiment: 'Bullish' | 'Bearish' | 'Neutral';
+}
+
+export interface NewsProviderStatus {
+  provider: string;
+  state: 'ACTIVE' | 'DEGRADED' | 'DISABLED' | 'SEED';
+  lastSyncAt: string | null;
+  itemCount: number;
+  attribution: string;
+  disclaimer: string;
 }
 
 export type ImpactLevel = 'Low' | 'Medium' | 'High';
@@ -351,6 +573,7 @@ export interface UserSettingsState {
   notifyInApp: boolean;
   notifyEmail: boolean;
   notifySound: boolean;
+  notifySoundVolume?: number;
   notifyEconomicHigh: boolean;
   language: 'English (US)' | 'English (UK)' | 'Deutsch' | 'Français' | '日本語';
   connectedAccounts: {

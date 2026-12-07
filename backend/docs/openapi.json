@@ -1,0 +1,503 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Kestrel Market Platform API",
+    "version": "1.0.0",
+    "description": "Modular-monolith backend API for the Kestrel multi-asset charting, alerts, screener, news, calendar, paper-trading portfolio, real-time WebSocket streaming, and admin platform. Note: all symbol paths use query parameters or request bodies (not path segments) because symbols may contain slashes such as BTC/USD or EUR/USD."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Local development server"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "tags": [
+    { "name": "Auth", "description": "Registration, login, rotating refresh tokens, and logout" },
+    { "name": "Users", "description": "Authenticated profile, settings, and webhook secret rotation" },
+    { "name": "Market Data", "description": "Instruments, quotes, and OHLCV candles" },
+    { "name": "Streaming", "description": "Single-use WebSocket ticket issuance for /ws/market" },
+    { "name": "Watchlists", "description": "User watchlists and ordered symbol items" },
+    { "name": "Drawings", "description": "Chart drawings and drawing templates" },
+    { "name": "Alerts", "description": "Price alerts lifecycle" },
+    { "name": "Notifications", "description": "In-app notification inbox and read state" },
+    { "name": "Screener", "description": "Multi-asset screener runner and saved presets" },
+    { "name": "News", "description": "Market news feed" },
+    { "name": "Calendar", "description": "Economic calendar events" },
+    { "name": "Portfolio", "description": "Paper-trading holdings, cash, orders, deposits, and summary" },
+    { "name": "Admin", "description": "ROLE_ADMIN management, operational stats, and audit trail" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Short-lived (15 min) HMAC-SHA256 JWT access token."
+      }
+    },
+    "schemas": {
+      "ApiErrorResponse": {
+        "type": "object",
+        "required": ["timestamp", "status", "code", "message", "details"],
+        "properties": {
+          "timestamp": { "type": "string", "format": "date-time" },
+          "status": { "type": "integer", "example": 400 },
+          "code": { "type": "string", "example": "VALIDATION_ERROR" },
+          "message": { "type": "string" },
+          "details": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "correlationId": { "type": "string", "nullable": true }
+        }
+      },
+      "AuthResponse": {
+        "type": "object",
+        "properties": {
+          "accessToken": { "type": "string" },
+          "refreshToken": { "type": "string" },
+          "tokenType": { "type": "string", "example": "Bearer" },
+          "expiresIn": { "type": "integer", "example": 900 },
+          "user": { "$ref": "#/components/schemas/UserProfile" }
+        }
+      },
+      "UserProfile": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "email": { "type": "string", "format": "email" },
+          "fullName": { "type": "string" },
+          "roleTitle": { "type": "string", "nullable": true },
+          "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+          "enabled": { "type": "boolean" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Instrument": {
+        "type": "object",
+        "properties": {
+          "symbol": { "type": "string", "example": "BTC/USD" },
+          "name": { "type": "string", "example": "Bitcoin / US Dollar" },
+          "exchange": { "type": "string", "example": "CRYPTO" },
+          "category": { "type": "string", "enum": ["Indices", "Forex", "Crypto", "Stocks", "Commodities"] },
+          "price": { "type": "number" },
+          "prevClose": { "type": "number" },
+          "change": { "type": "number" },
+          "changePercent": { "type": "number" },
+          "high24h": { "type": "number" },
+          "low24h": { "type": "number" },
+          "high52w": { "type": "number" },
+          "low52w": { "type": "number" },
+          "bid": { "type": "number" },
+          "ask": { "type": "number" },
+          "spread": { "type": "string" },
+          "volume": { "type": "number" },
+          "volumeLabel": { "type": "string" },
+          "marketCap": { "type": "number", "nullable": true },
+          "marketCapLabel": { "type": "string", "nullable": true },
+          "decimals": { "type": "integer" },
+          "status": { "type": "string", "enum": ["open", "closed", "pre", "post"] },
+          "rsi14": { "type": "number" },
+          "maSignal": { "type": "string", "enum": ["Strong Buy", "Buy", "Neutral", "Sell", "Strong Sell"] },
+          "sector": { "type": "string" },
+          "sparkline": { "type": "array", "items": { "type": "number" } }
+        }
+      },
+      "Candle": {
+        "type": "object",
+        "properties": {
+          "time": { "type": "integer", "format": "int64", "description": "Unix epoch seconds (UTC)" },
+          "open": { "type": "number" },
+          "high": { "type": "number" },
+          "low": { "type": "number" },
+          "close": { "type": "number" },
+          "volume": { "type": "number" }
+        }
+      },
+      "WsTicketResponse": {
+        "type": "object",
+        "properties": {
+          "ticket": { "type": "string" },
+          "expiresInSeconds": { "type": "integer", "example": 30 },
+          "wsPath": { "type": "string", "example": "/ws/market" }
+        }
+      },
+      "PriceAlert": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "symbol": { "type": "string" },
+          "name": { "type": "string" },
+          "condition": { "type": "string", "enum": ["Crossing", "Crossing Up", "Crossing Down", "Greater Than", "Less Than"] },
+          "targetPrice": { "type": "number" },
+          "currentPriceAtCreate": { "type": "number" },
+          "status": { "type": "string", "enum": ["Active", "Triggered", "Expired", "Cancelled"] },
+          "repeatMode": { "type": "string", "enum": ["ONCE", "EVERY"] },
+          "notificationMethod": { "type": "array", "items": { "type": "string", "enum": ["In-App", "Email", "Webhook"] } },
+          "note": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "triggeredAt": { "type": "string", "format": "date-time", "nullable": true },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "AdminStatsResponse": {
+        "type": "object",
+        "properties": {
+          "totalUsers": { "type": "integer", "format": "int64" },
+          "enabledUsers": { "type": "integer", "format": "int64" },
+          "enabledAdmins": { "type": "integer", "format": "int64" },
+          "totalSymbols": { "type": "integer", "format": "int64" },
+          "activeSymbols": { "type": "integer", "format": "int64" },
+          "activeAlerts": { "type": "integer", "format": "int64" },
+          "notificationsByStatus": { "type": "object", "additionalProperties": { "type": "integer", "format": "int64" } },
+          "approxCandlesByTimeframe": { "type": "object", "additionalProperties": { "type": "integer", "format": "int64" } },
+          "activeWebSocketConnections": { "type": "integer" },
+          "lastTickTimeByProvider": { "type": "object", "additionalProperties": { "type": "string", "format": "date-time" } },
+          "kafkaConsumerLag": { "type": "number", "nullable": true },
+          "newsProviderState": { "type": "string", "enum": ["ACTIVE", "DEGRADED", "DISABLED", "SEED"] },
+          "lastNewsSyncAt": { "type": "string", "format": "date-time", "nullable": true },
+          "news": {
+            "type": "object",
+            "properties": {
+              "provider": { "type": "string" },
+              "state": { "type": "string", "enum": ["ACTIVE", "DEGRADED", "DISABLED", "SEED"] },
+              "lastSyncAt": { "type": "string", "format": "date-time", "nullable": true },
+              "itemCount": { "type": "integer", "format": "int64" },
+              "articlesByCategory": { "type": "object", "additionalProperties": { "type": "integer", "format": "int64" } },
+              "budgetMinuteRemaining": { "type": "integer" },
+              "budgetDayRemaining": { "type": "integer" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/auth/register": {
+      "post": {
+        "tags": ["Auth"],
+        "security": [],
+        "summary": "Register a new user account",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password", "fullName"],
+                "properties": {
+                  "email": { "type": "string", "format": "email" },
+                  "password": { "type": "string", "minLength": 10 },
+                  "fullName": { "type": "string" },
+                  "roleTitle": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Account created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthResponse" } } } },
+          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiErrorResponse" } } } },
+          "409": { "description": "Email already exists" }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": ["Auth"],
+        "security": [],
+        "summary": "Authenticate with email and password",
+        "responses": {
+          "200": { "description": "Authenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthResponse" } } } },
+          "401": { "description": "Invalid credentials" }
+        }
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": ["Auth"],
+        "security": [],
+        "summary": "Rotate refresh token (revokes entire token family on reuse detection)",
+        "responses": {
+          "200": { "description": "New access and refresh tokens", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthResponse" } } } },
+          "401": { "description": "Invalid, expired, or reused refresh token" }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Revoke the supplied refresh token family",
+        "responses": { "204": { "description": "Logged out" } }
+      }
+    },
+    "/api/v1/users/me": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get current user profile",
+        "responses": { "200": { "description": "Current profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserProfile" } } } } }
+      },
+      "patch": {
+        "tags": ["Users"],
+        "summary": "Update current user display name or password",
+        "responses": { "200": { "description": "Updated profile" } }
+      }
+    },
+    "/api/v1/users/me/settings": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get current user settings",
+        "responses": { "200": { "description": "User settings" } }
+      },
+      "put": {
+        "tags": ["Users"],
+        "summary": "Update current user settings (SSRF-validates webhookUrl)",
+        "responses": { "200": { "description": "Updated settings" } }
+      }
+    },
+    "/api/v1/users/me/webhook/rotate-secret": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Generate and return a new HMAC-SHA256 webhook signing secret (shown once)",
+        "responses": { "200": { "description": "Rotated secret" } }
+      }
+    },
+    "/api/v1/symbols": {
+      "get": {
+        "tags": ["Market Data"],
+        "summary": "List active symbols with live quote and technical indicator snapshots",
+        "parameters": [
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "q", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Instrument list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Instrument" } } } } } }
+      }
+    },
+    "/api/v1/quotes": {
+      "get": {
+        "tags": ["Market Data"],
+        "summary": "Get quotes for comma-separated symbols",
+        "parameters": [
+          { "name": "symbols", "in": "query", "required": true, "schema": { "type": "string", "example": "BTC/USD,EUR/USD,NVDA" } }
+        ],
+        "responses": { "200": { "description": "Quote list" } }
+      }
+    },
+    "/api/v1/candles": {
+      "get": {
+        "tags": ["Market Data"],
+        "summary": "Get OHLCV candles for a symbol and timeframe (oldest first)",
+        "parameters": [
+          { "name": "symbol", "in": "query", "required": true, "schema": { "type": "string", "example": "BTC/USD" } },
+          { "name": "timeframe", "in": "query", "required": true, "schema": { "type": "string", "enum": ["1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"] } },
+          { "name": "from", "in": "query", "schema": { "type": "integer", "format": "int64" } },
+          { "name": "to", "in": "query", "schema": { "type": "integer", "format": "int64" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 300, "maximum": 5000 } }
+        ],
+        "responses": { "200": { "description": "Candle list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Candle" } } } } } }
+      }
+    },
+    "/api/v1/ws/ticket": {
+      "post": {
+        "tags": ["Streaming"],
+        "summary": "Issue a single-use 30-second WebSocket handshake ticket for /ws/market?ticket=...",
+        "responses": { "200": { "description": "Issued ticket", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WsTicketResponse" } } } } }
+      }
+    },
+    "/api/v1/watchlists": {
+      "get": { "tags": ["Watchlists"], "summary": "List user watchlists", "responses": { "200": { "description": "Watchlists" } } },
+      "post": { "tags": ["Watchlists"], "summary": "Create a watchlist", "responses": { "201": { "description": "Watchlist created" } } }
+    },
+    "/api/v1/watchlists/{id}": {
+      "patch": { "tags": ["Watchlists"], "summary": "Rename/update a watchlist", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated watchlist" } } },
+      "delete": { "tags": ["Watchlists"], "summary": "Delete a watchlist", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/watchlists/{id}/items": {
+      "put": { "tags": ["Watchlists"], "summary": "Replace ordered symbol list in a watchlist", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated items" } } }
+    },
+    "/api/v1/drawings": {
+      "get": { "tags": ["Drawings"], "summary": "List drawings for a symbol", "parameters": [{ "name": "symbol", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Drawings" } } },
+      "post": { "tags": ["Drawings"], "summary": "Create a chart drawing", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/drawings/{id}": {
+      "patch": { "tags": ["Drawings"], "summary": "Update a drawing (optimistic locking via version/If-Match)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated" }, "409": { "description": "Version conflict" } } },
+      "delete": { "tags": ["Drawings"], "summary": "Delete a drawing", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/drawings/bulk": {
+      "post": { "tags": ["Drawings"], "summary": "Bulk create/update/delete drawings atomically", "responses": { "200": { "description": "Bulk result" } } }
+    },
+    "/api/v1/drawing-templates": {
+      "get": { "tags": ["Drawings"], "summary": "List visible system and user drawing templates", "parameters": [{ "name": "tool", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "Templates" } } },
+      "post": { "tags": ["Drawings"], "summary": "Create a user drawing template", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/drawing-templates/{id}": {
+      "patch": { "tags": ["Drawings"], "summary": "Update a user drawing template", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated" } } },
+      "delete": { "tags": ["Drawings"], "summary": "Delete a user drawing template", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/drawing-templates/{id}/set-default": {
+      "post": { "tags": ["Drawings"], "summary": "Set a template as the user's default for its tool", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Default updated" } } }
+    },
+    "/api/v1/alerts": {
+      "get": { "tags": ["Alerts"], "summary": "List user alerts", "parameters": [{ "name": "status", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "Alerts", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/PriceAlert" } } } } } } },
+      "post": { "tags": ["Alerts"], "summary": "Create a price alert", "responses": { "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PriceAlert" } } } } } }
+    },
+    "/api/v1/alerts/{id}": {
+      "patch": { "tags": ["Alerts"], "summary": "Update an alert", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated" } } },
+      "delete": { "tags": ["Alerts"], "summary": "Delete an alert", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/alerts/{id}/cancel": {
+      "post": { "tags": ["Alerts"], "summary": "Cancel an active alert", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Cancelled" } } }
+    },
+    "/api/v1/alerts/{id}/reactivate": {
+      "post": { "tags": ["Alerts"], "summary": "Reactivate a triggered or expired alert with a future expiry", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Reactivated" } } }
+    },
+    "/api/v1/notifications": {
+      "get": { "tags": ["Notifications"], "summary": "List paginated notifications", "responses": { "200": { "description": "Notification page" } } }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": { "tags": ["Notifications"], "summary": "Mark notification as read", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Marked read" } } }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": { "tags": ["Notifications"], "summary": "Mark all notifications as read", "responses": { "200": { "description": "All marked read" } } }
+    },
+    "/api/v1/notifications/unread-count": {
+      "get": { "tags": ["Notifications"], "summary": "Get unread notification count", "responses": { "200": { "description": "Unread count" } } }
+    },
+    "/api/v1/screener/run": {
+      "post": { "tags": ["Screener"], "summary": "Run multi-asset screener filters", "responses": { "200": { "description": "Filtered and sorted instruments" } } }
+    },
+    "/api/v1/screener-presets": {
+      "get": { "tags": ["Screener"], "summary": "List visible system and user screener presets", "responses": { "200": { "description": "Presets" } } },
+      "post": { "tags": ["Screener"], "summary": "Create a user screener preset", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/screener-presets/{id}": {
+      "patch": { "tags": ["Screener"], "summary": "Update a user screener preset", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated" } } },
+      "delete": { "tags": ["Screener"], "summary": "Delete a user screener preset", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/news": {
+      "get": {
+        "tags": ["News"],
+        "summary": "List paginated news articles",
+        "parameters": [
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "symbol", "in": "query", "schema": { "type": "string" } },
+          { "name": "sentiment", "in": "query", "schema": { "type": "string" } },
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 0 } },
+          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": { "200": { "description": "News page" } }
+      }
+    },
+    "/api/v1/news/status": {
+      "get": {
+        "tags": ["News"],
+        "summary": "Get active news provider state, last sync time, item count, attribution, and disclaimer",
+        "responses": { "200": { "description": "News provider status" } }
+      }
+    },
+    "/api/v1/news/{id}": {
+      "get": { "tags": ["News"], "summary": "Get a single news article", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Article" } } }
+    },
+    "/api/v1/calendar": {
+      "get": {
+        "tags": ["Calendar"],
+        "summary": "List economic calendar events",
+        "parameters": [
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "country", "in": "query", "schema": { "type": "string" } },
+          { "name": "impact", "in": "query", "schema": { "type": "string" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Calendar events" } }
+      }
+    },
+    "/api/v1/portfolio/holdings": {
+      "get": { "tags": ["Portfolio"], "summary": "List current holdings with live P&L", "responses": { "200": { "description": "Holdings" } } }
+    },
+    "/api/v1/portfolio/transactions": {
+      "get": { "tags": ["Portfolio"], "summary": "List paginated transaction ledger", "responses": { "200": { "description": "Transactions" } } }
+    },
+    "/api/v1/portfolio/orders": {
+      "post": {
+        "tags": ["Portfolio"],
+        "summary": "Execute a paper-trading BUY or SELL market order (supports Idempotency-Key)",
+        "parameters": [{ "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }],
+        "responses": { "201": { "description": "Order executed" } }
+      }
+    },
+    "/api/v1/portfolio/deposits": {
+      "post": {
+        "tags": ["Portfolio"],
+        "summary": "Deposit or withdraw paper cash (supports Idempotency-Key)",
+        "parameters": [{ "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }],
+        "responses": { "201": { "description": "Cash updated" } }
+      }
+    },
+    "/api/v1/portfolio/cash": {
+      "get": { "tags": ["Portfolio"], "summary": "Get paper cash balance", "responses": { "200": { "description": "Cash balance" } } }
+    },
+    "/api/v1/portfolio/summary": {
+      "get": { "tags": ["Portfolio"], "summary": "Get portfolio summary, P&L, and allocation breakdown", "responses": { "200": { "description": "Summary" } } }
+    },
+    "/api/v1/portfolio/allocation-targets": {
+      "put": { "tags": ["Portfolio"], "summary": "Set target allocation percentages (sum <= 100%)", "responses": { "200": { "description": "Targets saved" } } }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "List users (ROLE_ADMIN only; paginated, filterable by q, role, enabled)",
+        "responses": { "200": { "description": "User page" }, "401": { "description": "Unauthenticated" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/api/v1/admin/users/{id}": {
+      "get": { "tags": ["Admin"], "summary": "Get single user by ID (ROLE_ADMIN)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "User" } } },
+      "patch": { "tags": ["Admin"], "summary": "Enable/disable user or change role (blocks self-disable/demote & last-admin removal; revokes refresh tokens & closes WS on disable)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated user" } } }
+    },
+    "/api/v1/admin/symbols": {
+      "get": { "tags": ["Admin"], "summary": "List all symbols including inactive (ROLE_ADMIN)", "responses": { "200": { "description": "Symbol page" } } },
+      "post": { "tags": ["Admin"], "summary": "Create symbol and trigger idempotent historical backfill (ROLE_ADMIN)", "responses": { "201": { "description": "Symbol created" } } }
+    },
+    "/api/v1/admin/symbols/{id}": {
+      "patch": { "tags": ["Admin"], "summary": "Update or soft-deactivate symbol (deactivation stops ticks & expires active alerts)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }], "responses": { "200": { "description": "Updated symbol" } } }
+    },
+    "/api/v1/admin/drawing-templates": {
+      "get": { "tags": ["Admin"], "summary": "List shared system drawing templates (ROLE_ADMIN)", "responses": { "200": { "description": "Templates" } } },
+      "post": { "tags": ["Admin"], "summary": "Create shared system drawing template (ROLE_ADMIN)", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/admin/drawing-templates/{id}": {
+      "patch": { "tags": ["Admin"], "summary": "Update shared system drawing template (ROLE_ADMIN)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "200": { "description": "Updated" } } },
+      "delete": { "tags": ["Admin"], "summary": "Delete shared system drawing template and clear pointing user defaults (ROLE_ADMIN)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }], "responses": { "204": { "description": "Deleted" } } }
+    },
+    "/api/v1/admin/news/status": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "Extended news provider operational status including budget, circuit breaker, last error category, and sync counts (ROLE_ADMIN)",
+        "responses": { "200": { "description": "Admin news status" }, "401": { "description": "Unauthenticated" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/api/v1/admin/news/sync": {
+      "post": {
+        "tags": ["Admin"],
+        "summary": "Trigger one Finnhub news sync cycle through the shared budget manager and circuit breaker (ROLE_ADMIN)",
+        "responses": {
+          "200": { "description": "Sync completed" },
+          "409": { "description": "Sync already running or provider disabled" },
+          "429": { "description": "Finnhub request budget exhausted or admin sync rate limit exceeded" }
+        }
+      }
+    },
+    "/api/v1/admin/stats": {
+      "get": { "tags": ["Admin"], "summary": "Cheap O(1) operational stats (ROLE_ADMIN)", "responses": { "200": { "description": "Stats", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminStatsResponse" } } } } } }
+    },
+    "/api/v1/admin/audit-log": {
+      "get": { "tags": ["Admin"], "summary": "Paginated admin audit log newest first (ROLE_ADMIN)", "responses": { "200": { "description": "Audit log page" } } }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+# Production profile: all secrets and admin credentials MUST be supplied via environment variables.
+# There are intentionally NO fallback defaults for DB_PASSWORD, JWT_SECRET, or ADMIN_PASSWORD.
+
+spring:
+  jpa:
+    show-sql: false
+  flyway:
+    clean-disabled: true
+    # Dev seed scripts (classpath:db/dev-seed) are NEVER loaded in prod
+    locations: classpath:db/migration
+
+management:
+  endpoint:
+    health:
+      show-details: when-authorized
+      roles: ADMIN
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+
+kestrel:
+  security:
+    swagger-admin-only: true
+  dev-seed:
+    enabled: false
+  marketdata:
+    allow-simulated-in-prod: ${MARKETDATA_ALLOW_SIMULATED_IN_PROD:false}
+  news:
+    redistribution-allowed: ${NEWS_REDISTRIBUTION_ALLOWED:false}
+  notifications:
+    mail-enabled: ${MAIL_ENABLED:true}
+
+logging:
+  level:
+    root: WARN
+    com.kestrel: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: WARN
+    org.springframework.data.repository.config: WARN

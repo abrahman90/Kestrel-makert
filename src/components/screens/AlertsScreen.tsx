@@ -5,11 +5,13 @@ import { AlertStatus } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
 import { Button, EmptyState, Panel, SegmentedTabs } from '../ui/DesignSystem';
 
-type AlertTab = 'All' | AlertStatus;
+type AlertTab = 'All' | AlertStatus | 'Deliveries';
 
 export function AlertsScreen() {
   const {
     alerts,
+    notifications,
+    refreshNotifications,
     instruments,
     openCreateAlertModal,
     deleteAlert,
@@ -30,7 +32,7 @@ export function AlertsScreen() {
   );
 
   const filtered = useMemo(
-    () => (tab === 'All' ? alerts : alerts.filter((a) => a.status === tab)),
+    () => (tab === 'All' || tab === 'Deliveries' ? alerts : alerts.filter((a) => a.status === tab)),
     [alerts, tab]
   );
 
@@ -83,17 +85,75 @@ export function AlertsScreen() {
       <div className="flex items-center justify-between">
         <SegmentedTabs
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            if (next === 'Deliveries') {
+              void refreshNotifications();
+            }
+          }}
           options={[
             { value: 'All', label: 'All History', count: counts.All },
             { value: 'Active', label: 'Active', count: counts.Active },
             { value: 'Triggered', label: 'Triggered', count: counts.Triggered },
             { value: 'Expired', label: 'Expired', count: counts.Expired },
+            { value: 'Deliveries', label: 'Notification Log', count: notifications.length },
           ]}
         />
       </div>
 
-      {filtered.length === 0 ? (
+      {tab === 'Deliveries' ? (
+        notifications.length === 0 ? (
+          <EmptyState
+            title="No notification deliveries yet"
+            description="Triggered alerts will record in-app, email, and webhook delivery statuses here."
+          />
+        ) : (
+          <Panel className="overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[11px] text-[var(--text-secondary)]">
+                    <th className="text-left font-medium px-4 py-2.5">Channel</th>
+                    <th className="text-left font-medium px-3 py-2.5">Status</th>
+                    <th className="text-left font-medium px-3 py-2.5">Message</th>
+                    <th className="text-left font-medium px-3 py-2.5">Detail</th>
+                    <th className="text-right font-medium px-4 py-2.5">Sent At</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {notifications.map((n) => {
+                    const statusCls =
+                      n.deliveryStatus === 'SENT'
+                        ? 'text-[#089981]'
+                        : n.deliveryStatus === 'FAILED'
+                        ? 'text-[#F23645]'
+                        : n.deliveryStatus === 'PENDING'
+                        ? 'text-[#60A5FA]'
+                        : 'text-[var(--text-muted)]';
+                    return (
+                      <tr key={n.id} className="hover:bg-[var(--bg-panel)]/50">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-[var(--text-primary)]">
+                          {n.channel}
+                        </td>
+                        <td className={`px-3 py-2.5 font-mono font-semibold ${statusCls}`}>
+                          {n.deliveryStatus}
+                        </td>
+                        <td className="px-3 py-2.5 text-[var(--text-primary)]">{n.message}</td>
+                        <td className="px-3 py-2.5 text-[11px] text-[var(--text-secondary)] max-w-xs truncate" title={n.failureReason ?? undefined}>
+                          {n.failureReason || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono text-[11px] text-[var(--text-secondary)]">
+                          {new Date(n.sentAt).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        )
+      ) : filtered.length === 0 ? (
         <EmptyState
           title={`No ${tab.toLowerCase()} alerts`}
           description="Create a new price alert to receive real-time in-app, email, or webhook notifications when levels trigger."

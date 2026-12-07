@@ -1,22 +1,24 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  INITIAL_ALERTS,
-  INITIAL_ECONOMIC_EVENTS,
-  INITIAL_HOLDINGS,
-  INITIAL_INSTRUMENTS,
-  INITIAL_NEWS,
-  INITIAL_SCREENER_PRESETS,
-  INITIAL_TRANSACTIONS,
-  INITIAL_USER_SETTINGS,
-  INITIAL_WATCHLISTS,
-} from '../data/mockMarketData';
+  AuthResponse,
+  AuthUserDto,
+  clearAuthTokens,
+  kestrelApi,
+  KestrelApiError,
+  NotificationItemDto,
+  PortfolioSummaryDto,
+  refreshSession,
+  setOnSessionExpired,
+} from '../api/kestrelApi';
 import {
   AlertCondition,
+  Candle,
   EconomicEvent,
   Instrument,
   MarketCategory,
   NavSection,
   NewsArticle,
+  NewsProviderStatus,
   PortfolioHolding,
   PortfolioTransaction,
   PriceAlert,
@@ -25,6 +27,19 @@ import {
   UserSettingsState,
   WatchlistGroup,
 } from '../types/market';
+import { isAdminUser } from '../utils/adminGuard';
+import {
+  AlertNotificationCoordinator,
+  alertSoundEngine,
+  AudioUnlockState,
+} from '../utils/alertSoundManager';
+import { chartTelemetry } from '../utils/chartTelemetry';
+import { showDesktopAlertNotification } from '../utils/desktopNotification';
+import {
+  applyTickBatchToInstruments,
+  computeActiveCandleSubscriptionDiff,
+  PlatformTickBatcher,
+} from '../utils/tickBatcher';
 
 export interface ToastMessage {
   id: string;
@@ -33,7 +48,55 @@ export interface ToastMessage {
   variant: 'info' | 'success' | 'warning' | 'error';
 }
 
+export interface AlertModalPrefill {
+  targetPrice?: number;
+  condition?: AlertCondition;
+}
+
+export interface LiveTickEvent {
+  symbol: string;
+  price: number;
+  bid?: number;
+  ask?: number;
+  time: number;
+  receivedTime?: number;
+  provider?: string;
+  tickType?: 'TRADE' | 'QUOTE' | 'POLL' | string;
+}
+
+export interface CandleStreamMeta {
+  symbol: string;
+  timeframe: Timeframe;
+  closed: boolean;
+}
+
+const DEFAULT_SETTINGS: UserSettingsState = {
+  fullName: '',
+  email: '',
+  roleTitle: '',
+  timezone: 'UTC',
+  baseCurrency: 'USD',
+  defaultTimeframe: '1h',
+  confirmOrderTicket: true,
+  liveTickSimulation: true,
+  twoFactorEnabled: false,
+  sessionTimeoutMins: 60,
+  notifyInApp: true,
+  notifyEmail: false,
+  notifySound: true,
+  notifySoundVolume: 70,
+  notifyEconomicHigh: true,
+  language: 'English (US)',
+  connectedAccounts: [],
+};
+
 interface PlatformContextValue {
+  authReady: boolean;
+  isAuthenticated: boolean;
+  authUser: AuthUserDto | null;
+  updateAuthUser: (patch: Partial<AuthUserDto>) => void;
+  completeAuth: (auth: AuthResponse) => void;
+  logout: () => Promise<void>;
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
@@ -48,6 +111,21 @@ interface PlatformContextValue {
   openTechnicalAnalysis: (symbol: string) => void;
   timeframe: Timeframe;
   setTimeframe: (tf: Timeframe) => void;
+  wsConnected: boolean;
+  subscribeCandleStream: (
+    symbol: string,
+    tf: Timeframe,
+    listener: (candle: Candle, meta?: CandleStreamMeta) => void
+  ) => () => void;
+  subscribeCandleRefresh: (
+    symbol: string,
+    tf: Timeframe,
+    listener: (meta: { count: number; dataSource?: string }) => void
+  ) => () => void;
+  subscribeTickStream: (
+    symbol: string,
+    listener: (tick: LiveTickEvent) => void
+  ) => () => void;
   watchlists: WatchlistGroup[];
   activeWatchlistId: string;
   setActiveWatchlistId: (id: string) => void;
@@ -64,12 +142,22 @@ interface PlatformContextValue {
     expiresAt: string;
     note?: string;
   }) => void;
+  updateAlertPrice: (id: string, targetPrice: number, version?: number) => Promise<void>;
+  cancelAlert: (id: string) => Promise<void>;
   deleteAlert: (id: string) => void;
   reactivateAlert: (id: string) => void;
   news: NewsArticle[];
+  newsStatus: NewsProviderStatus | null;
+  newsFilterSymbol: string | null;
+  setNewsFilterSymbol: (symbol: string | null) => void;
+  openNewsForSymbol: (symbol: string) => void;
   economicEvents: EconomicEvent[];
+  refreshMarketData: () => Promise<void>;
+  refreshCalendar: (from?: string, to?: string) => Promise<void>;
   holdings: PortfolioHolding[];
   transactions: PortfolioTransaction[];
+  portfolioSummary: PortfolioSummaryDto | null;
+  depositPortfolioCash: (amount: number) => Promise<void>;
   addPortfolioTransaction: (payload: {
     accountType: 'Simulated' | 'Real';
     symbol: string;
@@ -86,37 +174,124 @@ interface PlatformContextValue {
   isSearchModalOpen: boolean;
   setIsSearchModalOpen: (open: boolean) => void;
   alertModalSymbol: string | null;
-  openCreateAlertModal: (symbol?: string) => void;
+  alertModalPrefill: AlertModalPrefill | null;
+  openCreateAlertModal: (symbol?: string, prefill?: AlertModalPrefill) => void;
   closeCreateAlertModal: () => void;
   toasts: ToastMessage[];
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
   unreadNotifications: number;
+  notifications: NotificationItemDto[];
+  refreshNotifications: () => Promise<void>;
   markNotificationsRead: () => void;
+  audioUnlockState: AudioUnlockState;
+  unlockAlertAudio: () => Promise<boolean>;
+  testAlertSound: (volumeOverride?: number) => Promise<boolean>;
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
+function normalizeExpiresAtIso(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  }
+  // Handle "YYYY-MM-DD HH:mm" or "YYYY-MM-DD HH:mm:ss"
+  const spaceMatch = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (spaceMatch) {
+    const [, datePart, hmPart, secPart] = spaceMatch;
+    return `${datePart}T${hmPart}:${secPart ?? '00'}Z`;
+  }
+  // Handle "YYYY-MM-DD"
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T23:59:59Z`;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return trimmed;
+}
+
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUserDto | null>(null);
+
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark');
   const [activeScreen, setActiveScreen] = useState<NavSection>('overview');
   const [globalCategory, setGlobalCategory] = useState<MarketCategory>('All');
-  const [instruments, setInstruments] = useState<Instrument[]>(INITIAL_INSTRUMENTS);
+  const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NVDA');
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
-  const [watchlists, setWatchlists] = useState<WatchlistGroup[]>(INITIAL_WATCHLISTS);
-  const [activeWatchlistId, setActiveWatchlistId] = useState<string>(INITIAL_WATCHLISTS[0].id);
-  const [alerts, setAlerts] = useState<PriceAlert[]>(INITIAL_ALERTS);
-  const [news] = useState<NewsArticle[]>(INITIAL_NEWS);
-  const [economicEvents] = useState<EconomicEvent[]>(INITIAL_ECONOMIC_EVENTS);
-  const [holdings, setHoldings] = useState<PortfolioHolding[]>(INITIAL_HOLDINGS);
-  const [transactions, setTransactions] = useState<PortfolioTransaction[]>(INITIAL_TRANSACTIONS);
-  const [screenerPresets, setScreenerPresets] = useState<ScreenerPreset[]>(INITIAL_SCREENER_PRESETS);
-  const [settings, setSettings] = useState<UserSettingsState>(INITIAL_USER_SETTINGS);
+  const [watchlists, setWatchlists] = useState<WatchlistGroup[]>([]);
+  const [activeWatchlistId, setActiveWatchlistId] = useState<string>('');
+  const [alerts, setAlerts] = useState<PriceAlert[]>([]);
+  const [news, setNews] = useState<NewsArticle[]>([]);
+  const [newsStatus, setNewsStatus] = useState<NewsProviderStatus | null>(null);
+  const [newsFilterSymbol, setNewsFilterSymbol] = useState<string | null>(null);
+  const [economicEvents, setEconomicEvents] = useState<EconomicEvent[]>([]);
+  const [holdings, setHoldings] = useState<PortfolioHolding[]>([]);
+  const [transactions, setTransactions] = useState<PortfolioTransaction[]>([]);
+  const [portfolioSummary, setPortfolioSummary] = useState<PortfolioSummaryDto | null>(null);
+  const [screenerPresets, setScreenerPresets] = useState<ScreenerPreset[]>([]);
+  const [settings, setSettings] = useState<UserSettingsState>(DEFAULT_SETTINGS);
   const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
   const [alertModalSymbol, setAlertModalSymbol] = useState<string | null>(null);
+  const [alertModalPrefill, setAlertModalPrefill] = useState<AlertModalPrefill | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [unreadNotifications, setUnreadNotifications] = useState<number>(2);
+  const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
+  const [notifications, setNotifications] = useState<NotificationItemDto[]>([]);
+  const [audioUnlockState, setAudioUnlockState] = useState<AudioUnlockState>(() =>
+    alertSoundEngine.getState()
+  );
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const candleListenersRef = useRef<Map<string, Set<(candle: Candle, meta?: CandleStreamMeta) => void>>>(new Map());
+  const candleRefreshListenersRef = useRef<
+    Map<string, Set<(meta: { count: number; dataSource?: string }) => void>>
+  >(new Map());
+  const tickListenersRef = useRef<Map<string, Set<(tick: LiveTickEvent) => void>>>(new Map());
+  const activeServerCandleSubsRef = useRef<Set<string>>(new Set());
+  const subscribedSymbolsRef = useRef<string[]>([]);
+  const tickBatcherRef = useRef<PlatformTickBatcher | null>(null);
+  const instrumentsRef = useRef<Instrument[]>(instruments);
+  instrumentsRef.current = instruments;
+  const selectedSymbolRef = useRef<string>(selectedSymbol);
+  selectedSymbolRef.current = selectedSymbol;
+  const liveTickSimulationRef = useRef<boolean>(settings.liveTickSimulation);
+  liveTickSimulationRef.current = settings.liveTickSimulation;
+  const settingsRef = useRef<UserSettingsState>(settings);
+  settingsRef.current = settings;
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastPongAtRef = useRef<number>(0);
+
+  // Bind passive first-interaction audio unlock so browser autoplay unlocks cleanly
+  useEffect(() => {
+    const unsubState = alertSoundEngine.subscribeState(setAudioUnlockState);
+    const unbindGesture = alertSoundEngine.bindFirstGestureUnlock();
+    return () => {
+      unsubState();
+      unbindGesture();
+    };
+  }, []);
+
+  // Honor email deep links like /?screen=charts&symbol=BTC/USD on initial load
+  useEffect(() => {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const deepScreen = qs.get('screen');
+      const deepSymbol = qs.get('symbol');
+      if (deepSymbol && deepSymbol.trim()) {
+        setSelectedSymbol(deepSymbol.trim().toUpperCase());
+      }
+      if (deepScreen === 'charts') {
+        setActiveScreen('charts');
+      }
+    } catch {
+      // ignore invalid URL search params
+    }
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -138,14 +313,262 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4200);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  const upsertToastById = useCallback((toast: ToastMessage) => {
+    const existingTimer = toastTimersRef.current.get(toast.id);
+    if (existingTimer) clearTimeout(existingTimer);
+    setToasts((prev) => {
+      const idx = prev.findIndex((t) => t.id === toast.id);
+      if (idx >= 0) {
+        const copy = prev.slice();
+        copy[idx] = toast;
+        return copy;
+      }
+      return [...prev.slice(-3), toast];
+    });
+    const timer = setTimeout(() => {
+      toastTimersRef.current.delete(toast.id);
+      setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+    }, 5000);
+    toastTimersRef.current.set(toast.id, timer);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
+    const existingTimer = toastTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const unlockAlertAudio = useCallback(async () => {
+    const ok = await alertSoundEngine.unlock();
+    setAudioUnlockState(alertSoundEngine.getState());
+    return ok;
+  }, []);
+
+  const testAlertSound = useCallback(async (volumeOverride?: number) => {
+    const unlocked = await alertSoundEngine.unlock();
+    setAudioUnlockState(alertSoundEngine.getState());
+    if (!unlocked) return false;
+    const vol = volumeOverride ?? settingsRef.current.notifySoundVolume ?? 70;
+    return alertSoundEngine.playChime(vol > 0 ? vol : 70);
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const page = await kestrelApi.listNotifications({ page: 0, size: 40 });
+      setNotifications(page.items);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const alertCoordinatorRef = useRef<AlertNotificationCoordinator | null>(null);
+  if (!alertCoordinatorRef.current) {
+    alertCoordinatorRef.current = new AlertNotificationCoordinator({
+      soundEngine: alertSoundEngine,
+      coalesceWindowMs: 1000,
+      getPreferences: () => ({
+        notifyInApp: settingsRef.current.notifyInApp,
+        notifySound: settingsRef.current.notifySound,
+        notifySoundVolume: settingsRef.current.notifySoundVolume ?? 70,
+      }),
+      onToast: (burst) => {
+        upsertToastById({
+          id: burst.id,
+          title: burst.title,
+          description: burst.description,
+          variant: burst.variant,
+        });
+      },
+      onDesktopNotification: (payload) => {
+        showDesktopAlertNotification({
+          title: payload.title,
+          body: payload.body,
+          symbol: payload.symbol,
+          tag: payload.tag,
+          onFocusChart: (sym) => {
+            if (sym) setSelectedSymbol(sym);
+            setActiveScreen('charts');
+          },
+        });
+      },
+    });
+  }
+
+  const showApiError = useCallback(
+    (title: string, err: unknown) => {
+      const message = err instanceof KestrelApiError ? err.message : 'Request failed';
+      pushToast({ title, description: message, variant: 'error' });
+    },
+    [pushToast]
+  );
+
+  // Restore session from stored refresh token on initial load
+  useEffect(() => {
+    let active = true;
+    setOnSessionExpired(() => {
+      setAuthUser(null);
+      if (wsRef.current) {
+        wsRef.current.close(1000, 'session_expired');
+        wsRef.current = null;
+      }
+    });
+
+    (async () => {
+      const refreshed = await refreshSession();
+      if (active && refreshed) {
+        setAuthUser(refreshed.user);
+      }
+      if (active) {
+        setAuthReady(true);
+      }
+    })();
+
+    return () => {
+      active = false;
+      setOnSessionExpired(null);
+    };
+  }, []);
+
+  const completeAuth = useCallback((auth: AuthResponse) => {
+    setAuthUser(auth.user);
+    setAuthReady(true);
+  }, []);
+
+  const updateAuthUser = useCallback((patch: Partial<AuthUserDto>) => {
+    setAuthUser((prev) => (prev ? { ...prev, ...patch } : prev));
+  }, []);
+
+  const logout = useCallback(async () => {
+    if (wsRef.current) {
+      wsRef.current.close(1000, 'logout');
+      wsRef.current = null;
+    }
+    await kestrelApi.logout();
+    setAuthUser(null);
+    setInstruments([]);
+    setWatchlists([]);
+    setAlerts([]);
+    setNews([]);
+    setEconomicEvents([]);
+    setHoldings([]);
+    setTransactions([]);
+    setPortfolioSummary(null);
+    setScreenerPresets([]);
+    setNotifications([]);
+    setUnreadNotifications(0);
+    alertCoordinatorRef.current?.reset();
+    setSettings(DEFAULT_SETTINGS);
+  }, []);
+
+  const authUserId = authUser?.id ?? null;
+
+  useEffect(() => {
+    chartTelemetry.configureUser({
+      authenticated: Boolean(authUser),
+      isAdmin: isAdminUser(authUser),
+    });
+  }, [authUser]);
+
+  // Bootstrap all real backend data once authenticated
+  useEffect(() => {
+    if (!authUserId) return;
+    let cancelled = false;
+
+    (async () => {
+      const results = await Promise.allSettled([
+        kestrelApi.listSymbols(),
+        kestrelApi.listWatchlists(),
+        kestrelApi.listAlerts(),
+        kestrelApi.listNews(50),
+        kestrelApi.getNewsStatus(),
+        kestrelApi.listCalendar(50),
+        kestrelApi.listHoldings(100),
+        kestrelApi.listTransactions(100),
+        kestrelApi.getPortfolioSummary(),
+        kestrelApi.listScreenerPresets(50),
+        kestrelApi.getSettings(),
+        kestrelApi.getUnreadNotificationCount(),
+        kestrelApi.listNotifications({ page: 0, size: 40 }),
+        kestrelApi.getMe(),
+      ]);
+
+      if (cancelled) return;
+
+      const [
+        symbolsRes,
+        watchlistsRes,
+        alertsRes,
+        newsRes,
+        newsStatusRes,
+        calendarRes,
+        holdingsRes,
+        txRes,
+        summaryRes,
+        presetsRes,
+        settingsRes,
+        unreadRes,
+        notificationsRes,
+        meRes,
+      ] = results;
+
+      if (symbolsRes.status === 'fulfilled') {
+        const list = symbolsRes.value;
+        setInstruments(list);
+        if (list.length > 0) {
+          setSelectedSymbol((prev) => (list.some((s) => s.symbol === prev) ? prev : list[0].symbol));
+        }
+      } else {
+        showApiError('Failed to load market symbols', symbolsRes.reason);
+      }
+
+      if (watchlistsRes.status === 'fulfilled') {
+        const list = watchlistsRes.value;
+        setWatchlists(list);
+        if (list.length > 0) {
+          setActiveWatchlistId((prev) => (list.some((w) => w.id === prev) ? prev : list[0].id));
+        }
+      }
+
+      if (alertsRes.status === 'fulfilled') setAlerts(alertsRes.value);
+      if (newsRes.status === 'fulfilled') setNews(newsRes.value);
+      if (newsStatusRes.status === 'fulfilled') setNewsStatus(newsStatusRes.value);
+      if (calendarRes.status === 'fulfilled') setEconomicEvents(calendarRes.value);
+      if (holdingsRes.status === 'fulfilled') setHoldings(holdingsRes.value);
+      if (txRes.status === 'fulfilled') setTransactions(txRes.value);
+      if (summaryRes.status === 'fulfilled') setPortfolioSummary(summaryRes.value);
+      if (presetsRes.status === 'fulfilled') setScreenerPresets(presetsRes.value);
+
+      if (settingsRes.status === 'fulfilled') {
+        setSettings(settingsRes.value);
+        setTimeframe(settingsRes.value.defaultTimeframe || '1h');
+      }
+
+      if (unreadRes.status === 'fulfilled') {
+        setUnreadNotifications(unreadRes.value.unreadCount);
+      }
+      if (notificationsRes.status === 'fulfilled') {
+        setNotifications(notificationsRes.value.items);
+      }
+
+      if (meRes.status === 'fulfilled') {
+        setAuthUser(meRes.value);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUserId, showApiError]);
 
   // Keyboard shortcuts: Cmd/Ctrl + K or '/' opens global search
   useEffect(() => {
@@ -167,82 +590,420 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Realistic simulated live market ticks & alert evaluation
+  const sendWsMessage = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore transient socket send errors; reconnect will restore subscriptions
+      }
+    }
+  }, []);
+
+  const hasInstruments = instruments.length > 0;
+
+  // Real WebSocket streaming via single-use ticket (/api/v1/ws/ticket -> /ws/market?ticket=...)
   useEffect(() => {
-    if (!settings.liveTickSimulation) return;
-    const interval = setInterval(() => {
-      setInstruments((prev) =>
-        prev.map((inst) => {
-          if (inst.status === 'Closed') return inst;
-          if (Math.random() > 0.45) return inst;
-          const stepPct =
-            inst.category === 'Crypto'
-              ? 0.0009
-              : inst.category === 'Forex'
-              ? 0.00018
-              : 0.00045;
-          const delta = inst.price * (Math.random() - 0.495) * stepPct;
-          const factor = Math.pow(10, inst.decimals);
-          const nextPrice = Math.max(0.0001, Math.round((inst.price + delta) * factor) / factor);
-          const nextChange = Math.round((nextPrice - inst.prevClose) * factor) / factor;
-          const nextChangePct = Number(((nextChange / inst.prevClose) * 100).toFixed(2));
-          const spreadVal = Math.max(1 / factor, inst.ask - inst.bid);
-          return {
-            ...inst,
-            price: nextPrice,
-            change: nextChange,
-            changePercent: nextChangePct,
-            high24h: Math.max(inst.high24h, nextPrice),
-            low24h: Math.min(inst.low24h, nextPrice),
-            bid: Math.round((nextPrice - spreadVal / 2) * factor) / factor,
-            ask: Math.round((nextPrice + spreadVal / 2) * factor) / factor,
-          };
-        })
-      );
-    }, 1800);
-    return () => clearInterval(interval);
-  }, [settings.liveTickSimulation]);
+    if (!authUserId || !hasInstruments) return;
 
-  // Evaluate active price alerts against live instruments
-  useEffect(() => {
-    const priceMap = new Map(instruments.map((i) => [i.symbol, i.price]));
-    setAlerts((prev) => {
-      let changed = false;
-      const next = prev.map((alert) => {
-        if (alert.status !== 'Active') return alert;
-        const cur = priceMap.get(alert.symbol);
-        if (cur === undefined) return alert;
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let attempt = 0;
 
-        let triggered = false;
-        if (alert.condition === 'Greater Than' || alert.condition === 'Crossing Up') {
-          if (cur >= alert.targetPrice) triggered = true;
-        } else if (alert.condition === 'Less Than' || alert.condition === 'Crossing Down') {
-          if (cur <= alert.targetPrice) triggered = true;
-        } else if (alert.condition === 'Crossing') {
-          const crossedFromBelow = alert.currentPriceAtCreate < alert.targetPrice && cur >= alert.targetPrice;
-          const crossedFromAbove = alert.currentPriceAtCreate > alert.targetPrice && cur <= alert.targetPrice;
-          if (crossedFromBelow || crossedFromAbove) triggered = true;
+    const buildTickSubscriptionList = (): string[] => {
+      const allSymbols = instrumentsRef.current.map((i) => i.symbol);
+      const prioritized: string[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (sym: string) => {
+        if (sym && !seen.has(sym) && allSymbols.includes(sym)) {
+          seen.add(sym);
+          prioritized.push(sym);
         }
-
-        if (triggered) {
-          changed = true;
-          setUnreadNotifications((c) => c + 1);
-          pushToast({
-            title: `Alert Triggered: ${alert.symbol}`,
-            description: `${alert.condition} ${alert.targetPrice} reached (Current: ${cur})`,
-            variant: 'warning',
-          });
-          return {
-            ...alert,
-            status: 'Triggered' as const,
-            triggeredAt: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-          };
-        }
-        return alert;
+      };
+      pushUnique(selectedSymbolRef.current);
+      candleListenersRef.current.forEach((_, key) => {
+        const [sym] = key.split('|');
+        if (sym) pushUnique(sym);
       });
-      return changed ? next : prev;
+      // Prioritize key Overview & Watchlist pairs before remaining directory symbols
+      const overviewPriority = ['BTC/USD', 'ETH/USD', 'XAU/USD', 'EUR/USD', 'GBP/USD', 'GBP/JPY', 'SPX', 'NDX', 'DJI', 'NVDA'];
+      for (const sym of overviewPriority) {
+        pushUnique(sym);
+      }
+      for (const sym of allSymbols) {
+        if (prioritized.length >= 90) break;
+        pushUnique(sym);
+      }
+      return prioritized;
+    };
+
+    const restoreActiveCandleSubscriptions = (ws: WebSocket) => {
+      activeServerCandleSubsRef.current.clear();
+      // B8: Subscribe ONLY to the currently active (symbol, timeframe) candle listener
+      let activeKey: string | null = null;
+      candleListenersRef.current.forEach((listeners, key) => {
+        if (listeners.size > 0) {
+          activeKey = key;
+        }
+      });
+      if (!activeKey) {
+        chartTelemetry.setWsSubscriptionCount(subscribedSymbolsRef.current.length);
+        return;
+      }
+      const [sym, tf] = (activeKey as string).split('|') as [string, Timeframe];
+      if (sym && tf && ws.readyState === WebSocket.OPEN) {
+        activeServerCandleSubsRef.current.add(activeKey);
+        ws.send(
+          JSON.stringify({
+            action: 'subscribe',
+            symbols: [sym],
+            timeframes: [tf],
+          })
+        );
+      }
+      chartTelemetry.setWsSubscriptionCount(
+        subscribedSymbolsRef.current.length + activeServerCandleSubsRef.current.size
+      );
+    };
+
+    // B7: Coalesce high-frequency ticks into a single 500ms React state batch for instruments
+    const tickBatcher = new PlatformTickBatcher({
+      intervalMs: 500,
+      onFlush: (batch) => {
+        if (disposed) return;
+        setInstruments((prev) => applyTickBatchToInstruments(prev, batch));
+      },
     });
-  }, [instruments, pushToast]);
+    tickBatcherRef.current = tickBatcher;
+
+    const connect = async () => {
+      if (disposed) return;
+      try {
+        const { wsUrl } = await kestrelApi.issueWsTicket();
+        if (disposed) return;
+
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          attempt = 0;
+          setWsConnected(true);
+          const tickSymbols = buildTickSubscriptionList();
+          subscribedSymbolsRef.current = tickSymbols;
+          chartTelemetry.setWsSubscriptionCount(
+            tickSymbols.length + activeServerCandleSubsRef.current.size
+          );
+
+          // Subscribe to tick quotes ONLY (no bulk 9-timeframe cartesian product that blows maxSubscriptionsPerSession)
+          if (tickSymbols.length > 0) {
+            ws.send(
+              JSON.stringify({
+                action: 'subscribe',
+                symbols: tickSymbols,
+                timeframes: [],
+              })
+            );
+          }
+
+          // Restore active chart (symbol, timeframe) candle subscriptions immediately on connect/reconnect
+          restoreActiveCandleSubscriptions(ws);
+
+          pingTimer = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ action: 'ping' }));
+            }
+          }, 25_000);
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(String(event.data));
+            if (msg.type === 'pong') {
+              lastPongAtRef.current = Date.now();
+              return;
+            }
+            if (msg.type === 'error') {
+              console.warn('[Kestrel WS Error]', msg.code, msg.message);
+              // Recover automatically if server enforces a lower subscription cap: preserve active chart + top pairs
+              if (msg.code === 'SUBSCRIPTION_LIMIT_EXCEEDED' && ws.readyState === WebSocket.OPEN) {
+                const fallbackSyms = buildTickSubscriptionList().slice(0, 24);
+                for (const sym of fallbackSyms) {
+                  ws.send(JSON.stringify({ action: 'subscribe', symbols: [sym], timeframes: [] }));
+                }
+                restoreActiveCandleSubscriptions(ws);
+              }
+              return;
+            }
+            if (msg.type === 'tick' && msg.symbol && typeof msg.price === 'number') {
+              chartTelemetry.onWsMessage('tick');
+              const providerStr = typeof msg.provider === 'string' ? msg.provider.toLowerCase() : '';
+              if (providerStr === 'simulated' && !liveTickSimulationRef.current) return;
+
+              const tickTimeSec =
+                typeof msg.time === 'number' && Number.isFinite(msg.time) && msg.time > 0
+                  ? msg.time
+                  : Math.floor(Date.now() / 1000);
+              const receivedTimeSec =
+                typeof msg.receivedTime === 'number' && Number.isFinite(msg.receivedTime)
+                  ? msg.receivedTime
+                  : Math.floor(Date.now() / 1000);
+
+              const tickEvent: LiveTickEvent = {
+                symbol: msg.symbol,
+                price: msg.price,
+                bid: typeof msg.bid === 'number' ? msg.bid : undefined,
+                ask: typeof msg.ask === 'number' ? msg.ask : undefined,
+                time: tickTimeSec,
+                receivedTime: receivedTimeSec,
+                provider: providerStr || undefined,
+                tickType: typeof msg.tickType === 'string' ? msg.tickType : undefined,
+              };
+
+              const tickListeners = tickListenersRef.current.get(msg.symbol);
+              if (tickListeners && tickListeners.size > 0) {
+                tickListeners.forEach((cb) => cb(tickEvent));
+              }
+
+              // B7: Queue for 500ms batched PlatformContext update instead of calling setInstruments per tick
+              tickBatcher.enqueue({
+                symbol: msg.symbol,
+                price: msg.price,
+                bid: typeof msg.bid === 'number' ? msg.bid : undefined,
+                ask: typeof msg.ask === 'number' ? msg.ask : undefined,
+                time: tickTimeSec,
+                provider: providerStr || undefined,
+              });
+            } else if (msg.type === 'candle' && msg.symbol && msg.timeframe && msg.candle) {
+              chartTelemetry.onWsMessage('candle');
+              const key = `${msg.symbol}|${msg.timeframe}`;
+              const listeners = candleListenersRef.current.get(key);
+              const meta: CandleStreamMeta = {
+                symbol: msg.symbol,
+                timeframe: msg.timeframe as Timeframe,
+                closed: Boolean(msg.closed),
+              };
+              if (listeners && listeners.size > 0) {
+                listeners.forEach((cb) => cb(msg.candle as Candle, meta));
+              }
+            } else if (msg.type === 'candles_refreshed' && msg.symbol && msg.timeframe) {
+              const key = `${msg.symbol}|${msg.timeframe}`;
+              const listeners = candleRefreshListenersRef.current.get(key);
+              if (listeners && listeners.size > 0) {
+                const meta = {
+                  count: typeof msg.count === 'number' ? msg.count : 0,
+                  dataSource: typeof msg.dataSource === 'string' ? msg.dataSource : undefined,
+                };
+                listeners.forEach((cb) => cb(meta));
+              }
+            } else if (msg.type === 'alert') {
+              const triggerId =
+                typeof msg.triggerEventId === 'string' && msg.triggerEventId.trim()
+                  ? msg.triggerEventId.trim()
+                  : `${msg.alertId ?? 'alert'}:${msg.triggeredAt ?? msg.message ?? ''}`;
+              const outcome = alertCoordinatorRef.current!.handleIncomingAlert({
+                triggerId,
+                alertId: String(msg.alertId ?? ''),
+                symbol: String(msg.symbol ?? ''),
+                condition: typeof msg.condition === 'string' ? msg.condition : undefined,
+                targetPrice: typeof msg.targetPrice === 'string' ? msg.targetPrice : undefined,
+                triggeredPrice: typeof msg.triggeredPrice === 'string' ? msg.triggeredPrice : undefined,
+                triggeredAt: typeof msg.triggeredAt === 'string' ? msg.triggeredAt : undefined,
+                message: String(msg.message ?? 'Price condition reached'),
+              });
+              if (!outcome.deduped) {
+                setUnreadNotifications((c) => c + 1);
+                if (msg.alertId) {
+                  setAlerts((prev) =>
+                    prev.map((a) =>
+                      a.id === msg.alertId
+                        ? {
+                            ...a,
+                            status: 'Triggered',
+                            triggeredAt: msg.triggeredAt || new Date().toISOString(),
+                          }
+                        : a
+                    )
+                  );
+                }
+                kestrelApi.listAlerts().then(setAlerts).catch(() => {});
+                kestrelApi
+                  .listNotifications({ page: 0, size: 40 })
+                  .then((page) => setNotifications(page.items))
+                  .catch(() => {});
+              }
+            }
+          } catch {
+            // ignore malformed WS frames
+          }
+        };
+
+        ws.onclose = (ev) => {
+          setWsConnected(false);
+          activeServerCandleSubsRef.current.clear();
+          if (pingTimer !== null) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (disposed) return;
+          if (ev.code === 4403) {
+            clearAuthTokens();
+            setAuthUser(null);
+            return;
+          }
+          const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt, 5)));
+          attempt++;
+          chartTelemetry.recordError('ws_reconnect');
+          reconnectTimer = window.setTimeout(connect, delayMs);
+        };
+      } catch {
+        if (!disposed) {
+          const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt, 5)));
+          attempt++;
+          chartTelemetry.recordError('ws_reconnect');
+          reconnectTimer = window.setTimeout(connect, delayMs);
+        }
+      }
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      tickBatcher.dispose();
+      tickBatcherRef.current = null;
+      activeServerCandleSubsRef.current.clear();
+      if (pingTimer !== null) clearInterval(pingTimer);
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.close(1000, 'unmount');
+        wsRef.current = null;
+      }
+    };
+  }, [authUserId, hasInstruments, pushToast]);
+
+  const subscribeCandleStream = useCallback(
+    (
+      symbol: string,
+      tf: Timeframe,
+      listener: (candle: Candle, meta?: CandleStreamMeta) => void
+    ) => {
+      const key = `${symbol}|${tf}`;
+      let set = candleListenersRef.current.get(key);
+      if (!set) {
+        set = new Set();
+        candleListenersRef.current.set(key, set);
+      }
+      set.add(listener);
+
+      // B8: Enforce strictly active-only (symbol, timeframe) candle subscription on the WS
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        const diff = computeActiveCandleSubscriptionDiff(activeServerCandleSubsRef.current, {
+          symbol,
+          timeframe: tf,
+        });
+        for (const staleSub of diff.toUnsubscribe) {
+          sendWsMessage({
+            action: 'unsubscribe',
+            symbols: [staleSub.symbol],
+            timeframes: [staleSub.timeframe],
+          });
+        }
+        for (const nextSub of diff.toSubscribe) {
+          sendWsMessage({
+            action: 'subscribe',
+            symbols: [nextSub.symbol],
+            timeframes: [nextSub.timeframe],
+          });
+        }
+        activeServerCandleSubsRef.current = diff.nextKeys;
+        chartTelemetry.setWsSubscriptionCount(
+          subscribedSymbolsRef.current.length + activeServerCandleSubsRef.current.size
+        );
+      }
+
+      return () => {
+        const cur = candleListenersRef.current.get(key);
+        if (cur) {
+          cur.delete(listener);
+          if (cur.size === 0) {
+            candleListenersRef.current.delete(key);
+            if (activeServerCandleSubsRef.current.delete(key)) {
+              chartTelemetry.setWsSubscriptionCount(
+                subscribedSymbolsRef.current.length + activeServerCandleSubsRef.current.size
+              );
+              // Unsubscribe only this (symbol, timeframe) candle stream; keep tick quotes intact
+              sendWsMessage({
+                action: 'unsubscribe',
+                symbols: [symbol],
+                timeframes: [tf],
+              });
+            }
+          }
+        }
+      };
+    },
+    [sendWsMessage]
+  );
+
+  const subscribeCandleRefresh = useCallback(
+    (
+      symbol: string,
+      tf: Timeframe,
+      listener: (meta: { count: number; dataSource?: string }) => void
+    ) => {
+      const key = `${symbol}|${tf}`;
+      let set = candleRefreshListenersRef.current.get(key);
+      if (!set) {
+        set = new Set();
+        candleRefreshListenersRef.current.set(key, set);
+      }
+      set.add(listener);
+      return () => {
+        const cur = candleRefreshListenersRef.current.get(key);
+        if (cur) {
+          cur.delete(listener);
+          if (cur.size === 0) {
+            candleRefreshListenersRef.current.delete(key);
+          }
+        }
+      };
+    },
+    []
+  );
+
+  const subscribeTickStream = useCallback(
+    (symbol: string, listener: (tick: LiveTickEvent) => void) => {
+      let set = tickListenersRef.current.get(symbol);
+      const isFirst = !set || set.size === 0;
+      if (!set) {
+        set = new Set();
+        tickListenersRef.current.set(symbol, set);
+      }
+      set.add(listener);
+
+      if (isFirst && !subscribedSymbolsRef.current.includes(symbol)) {
+        subscribedSymbolsRef.current = [...subscribedSymbolsRef.current, symbol];
+        sendWsMessage({
+          action: 'subscribe',
+          symbols: [symbol],
+          timeframes: [],
+        });
+      }
+
+      return () => {
+        const cur = tickListenersRef.current.get(symbol);
+        if (cur) {
+          cur.delete(listener);
+          if (cur.size === 0) {
+            tickListenersRef.current.delete(symbol);
+          }
+        }
+      };
+    },
+    [sendWsMessage]
+  );
 
   const openChart = useCallback((symbol: string) => {
     setSelectedSymbol(symbol);
@@ -254,51 +1015,76 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     setActiveScreen('technical');
   }, []);
 
+  const openNewsForSymbol = useCallback((symbol: string) => {
+    setNewsFilterSymbol(symbol);
+    setActiveScreen('news');
+  }, []);
+
   const createWatchlist = useCallback(
     (name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      const id = `wl-${Date.now()}`;
-      setWatchlists((prev) => [...prev, { id, name: trimmed, symbols: [] }]);
-      setActiveWatchlistId(id);
-      pushToast({ title: 'Watchlist created', description: trimmed, variant: 'success' });
+      kestrelApi
+        .createWatchlist(trimmed, [])
+        .then((created) => {
+          setWatchlists((prev) => [...prev, created]);
+          setActiveWatchlistId(created.id);
+          pushToast({ title: 'Watchlist created', description: created.name, variant: 'success' });
+        })
+        .catch((err) => showApiError('Could not create watchlist', err));
     },
-    [pushToast]
+    [pushToast, showApiError]
   );
 
   const deleteWatchlist = useCallback(
     (id: string) => {
-      setWatchlists((prev) => {
-        if (prev.length <= 1) return prev;
-        const filtered = prev.filter((w) => w.id !== id);
-        if (activeWatchlistId === id && filtered[0]) {
-          setActiveWatchlistId(filtered[0].id);
-        }
-        return filtered;
-      });
+      if (watchlists.length <= 1) return;
+      kestrelApi
+        .deleteWatchlist(id)
+        .then(() => {
+          setWatchlists((prev) => {
+            const filtered = prev.filter((w) => w.id !== id);
+            if (activeWatchlistId === id && filtered[0]) {
+              setActiveWatchlistId(filtered[0].id);
+            }
+            return filtered;
+          });
+        })
+        .catch((err) => showApiError('Could not delete watchlist', err));
     },
-    [activeWatchlistId]
+    [watchlists.length, activeWatchlistId, showApiError]
   );
 
   const addSymbolToWatchlist = useCallback(
     (watchlistId: string, symbol: string) => {
-      setWatchlists((prev) =>
-        prev.map((w) => {
-          if (w.id !== watchlistId) return w;
-          if (w.symbols.includes(symbol)) return w;
-          return { ...w, symbols: [...w.symbols, symbol] };
+      const target = watchlists.find((w) => w.id === watchlistId);
+      if (!target || target.symbols.includes(symbol)) return;
+      const nextSymbols = [...target.symbols, symbol];
+      kestrelApi
+        .replaceWatchlistItems(watchlistId, nextSymbols)
+        .then((updated) => {
+          setWatchlists((prev) => prev.map((w) => (w.id === watchlistId ? updated : w)));
+          pushToast({ title: `${symbol} added to watchlist`, variant: 'success' });
         })
-      );
-      pushToast({ title: `${symbol} added to watchlist`, variant: 'success' });
+        .catch((err) => showApiError('Could not update watchlist', err));
     },
-    [pushToast]
+    [watchlists, pushToast, showApiError]
   );
 
-  const removeSymbolFromWatchlist = useCallback((watchlistId: string, symbol: string) => {
-    setWatchlists((prev) =>
-      prev.map((w) => (w.id === watchlistId ? { ...w, symbols: w.symbols.filter((s) => s !== symbol) } : w))
-    );
-  }, []);
+  const removeSymbolFromWatchlist = useCallback(
+    (watchlistId: string, symbol: string) => {
+      const target = watchlists.find((w) => w.id === watchlistId);
+      if (!target) return;
+      const nextSymbols = target.symbols.filter((s) => s !== symbol);
+      kestrelApi
+        .replaceWatchlistItems(watchlistId, nextSymbols)
+        .then((updated) => {
+          setWatchlists((prev) => prev.map((w) => (w.id === watchlistId ? updated : w)));
+        })
+        .catch((err) => showApiError('Could not update watchlist', err));
+    },
+    [watchlists, showApiError]
+  );
 
   const createAlert = useCallback(
     (payload: {
@@ -309,38 +1095,201 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       expiresAt: string;
       note?: string;
     }) => {
-      const inst = instruments.find((i) => i.symbol === payload.symbol);
-      const newAlert: PriceAlert = {
-        id: `al-${Date.now()}`,
-        symbol: payload.symbol,
-        condition: payload.condition,
-        targetPrice: payload.targetPrice,
-        currentPriceAtCreate: inst?.price ?? payload.targetPrice,
-        notificationMethod: payload.notificationMethod,
-        status: 'Active',
-        createdAt: '2026-11-25 ' + new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-        expiresAt: payload.expiresAt,
-        note: payload.note,
-      };
-      setAlerts((prev) => [newAlert, ...prev]);
-      pushToast({
-        title: `Alert set for ${payload.symbol}`,
-        description: `${payload.condition} ${payload.targetPrice}`,
-        variant: 'success',
-      });
+      const expiresIso = normalizeExpiresAtIso(payload.expiresAt);
+
+      kestrelApi
+        .createAlert({ ...payload, expiresAt: expiresIso })
+        .then((created) => {
+          setAlerts((prev) => [created, ...prev]);
+          pushToast({
+            title: `Alert set for ${created.symbol}`,
+            description: `${created.condition} ${created.targetPrice}`,
+            variant: 'success',
+          });
+        })
+        .catch((err) => showApiError('Could not create alert', err));
     },
-    [instruments, pushToast]
+    [pushToast, showApiError]
   );
 
-  const deleteAlert = useCallback((id: string) => {
-    setAlerts((prev) => prev.filter((a) => a.id !== id));
+  const updateAlertPrice = useCallback(
+    async (id: string, targetPrice: number, version?: number) => {
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, targetPrice } : a))
+      );
+      try {
+        const updated = await kestrelApi.updateAlert(id, { targetPrice }, version);
+        setAlerts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+        pushToast({
+          title: `Alert updated for ${updated.symbol}`,
+          description: `Target moved to ${updated.targetPrice}`,
+          variant: 'success',
+        });
+      } catch (err) {
+        kestrelApi.listAlerts().then(setAlerts).catch(() => {});
+        if (err instanceof KestrelApiError && err.status === 409) {
+          pushToast({
+            title: 'Alert conflict — reloaded',
+            description: 'This alert was updated or triggered on the server. Showing the latest state.',
+            variant: 'warning',
+          });
+        } else {
+          showApiError('Could not update alert', err);
+        }
+      }
+    },
+    [pushToast, showApiError]
+  );
+
+  const cancelAlert = useCallback(
+    async (id: string) => {
+      try {
+        const cancelled = await kestrelApi.cancelAlert(id);
+        setAlerts((prev) => prev.map((a) => (a.id === id ? cancelled : a)));
+        pushToast({
+          title: `Alert cancelled for ${cancelled.symbol}`,
+          variant: 'info',
+        });
+      } catch (err) {
+        kestrelApi.listAlerts().then(setAlerts).catch(() => {});
+        showApiError('Could not cancel alert', err);
+      }
+    },
+    [pushToast, showApiError]
+  );
+
+  const deleteAlert = useCallback(
+    (id: string) => {
+      kestrelApi
+        .deleteAlert(id)
+        .then(() => {
+          setAlerts((prev) => prev.filter((a) => a.id !== id));
+        })
+        .catch((err) => showApiError('Could not delete alert', err));
+    },
+    [showApiError]
+  );
+
+  const reactivateAlert = useCallback(
+    (id: string) => {
+      kestrelApi
+        .reactivateAlert(id)
+        .then((updated) => {
+          setAlerts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+          pushToast({ title: 'Alert reactivated', variant: 'success' });
+        })
+        .catch((err) => showApiError('Could not reactivate alert', err));
+    },
+    [pushToast, showApiError]
+  );
+
+  // Keep all instruments synced across screens (12s cadence on Overview/Markets or offline WS, 60s on Chart)
+  useEffect(() => {
+    if (!authUser) return;
+    let disposed = false;
+    const syncSymbols = () => {
+      kestrelApi
+        .listSymbols()
+        .then((list) => {
+          if (disposed || list.length === 0) return;
+          setInstruments((prev) => {
+            if (prev.length === 0) return list;
+            const prevMap = new Map(prev.map((i) => [i.symbol, i]));
+            return list.map((srv) => {
+              const cur = prevMap.get(srv.symbol);
+              if (!cur || cur.price <= 0) return srv;
+              const curTs = cur.lastUpdatedAt ? Date.parse(cur.lastUpdatedAt) : 0;
+              const srvTs = srv.lastUpdatedAt ? Date.parse(srv.lastUpdatedAt) : 0;
+              if (Number.isFinite(curTs) && curTs > (Number.isFinite(srvTs) ? srvTs : 0)) {
+                return {
+                  ...srv,
+                  price: cur.price,
+                  bid: cur.bid,
+                  ask: cur.ask,
+                  change: cur.change,
+                  changePercent: cur.changePercent,
+                  high24h: Math.max(srv.high24h, cur.price),
+                  low24h: srv.low24h > 0 ? Math.min(srv.low24h, cur.price) : cur.price,
+                  sparkline:
+                    srv.sparkline && srv.sparkline.length > 0
+                      ? [...srv.sparkline.slice(0, -1), cur.price]
+                      : cur.sparkline,
+                  dataSource: cur.dataSource,
+                  dataStatus: cur.dataStatus,
+                  providerName: cur.providerName,
+                  lastUpdatedAt: cur.lastUpdatedAt,
+                  quoteAgeSeconds: cur.quoteAgeSeconds,
+                  delaySeconds: cur.delaySeconds,
+                };
+              }
+              return srv;
+            });
+          });
+        })
+        .catch(() => {});
+    };
+
+    if (activeScreen === 'overview' || activeScreen === 'markets') {
+      syncSymbols();
+    }
+    const intervalMs =
+      activeScreen === 'overview' || activeScreen === 'markets' || !wsConnected ? 12_000 : 60_000;
+    const timer = window.setInterval(syncSymbols, intervalMs);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [authUser, activeScreen, wsConnected]);
+
+  const refreshMarketData = useCallback(async () => {
+    const [symbolsRes, newsRes, calRes, summaryRes, holdingsRes, txRes] = await Promise.allSettled([
+      kestrelApi.listSymbols(),
+      kestrelApi.listNews(50),
+      kestrelApi.listCalendar(100),
+      kestrelApi.getPortfolioSummary(),
+      kestrelApi.listHoldings(100),
+      kestrelApi.listTransactions(100),
+    ]);
+    if (symbolsRes.status === 'fulfilled' && symbolsRes.value.length > 0) {
+      setInstruments(symbolsRes.value);
+    }
+    if (newsRes.status === 'fulfilled') setNews(newsRes.value);
+    if (calRes.status === 'fulfilled') setEconomicEvents(calRes.value);
+    if (summaryRes.status === 'fulfilled') setPortfolioSummary(summaryRes.value);
+    if (holdingsRes.status === 'fulfilled') setHoldings(holdingsRes.value);
+    if (txRes.status === 'fulfilled') setTransactions(txRes.value);
   }, []);
 
-  const reactivateAlert = useCallback((id: string) => {
-    setAlerts((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, status: 'Active', triggeredAt: undefined } : a))
-    );
-  }, []);
+  const refreshCalendar = useCallback(
+    async (from?: string, to?: string) => {
+      try {
+        const events = await kestrelApi.listCalendar(100, from, to);
+        setEconomicEvents(events);
+      } catch (err) {
+        showApiError('Failed to refresh economic calendar', err);
+      }
+    },
+    [showApiError]
+  );
+
+  const depositPortfolioCash = useCallback(
+    async (amount: number) => {
+      try {
+        const tx = await kestrelApi.depositCash(amount);
+        setTransactions((prev) => [tx, ...prev]);
+        const summary = await kestrelApi.getPortfolioSummary().catch(() => null);
+        if (summary) setPortfolioSummary(summary);
+        pushToast({
+          title: 'Virtual cash deposited',
+          description: `+$${amount.toLocaleString('en-US', { minimumFractionDigits: 2 })} added to Simulated Paper account`,
+          variant: 'success',
+        });
+      } catch (err) {
+        showApiError('Deposit failed', err);
+      }
+    },
+    [pushToast, showApiError]
+  );
 
   const addPortfolioTransaction = useCallback(
     (payload: {
@@ -350,121 +1299,126 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       quantity: number;
       price: number;
     }) => {
-      const totalUsd = Number((payload.quantity * payload.price).toFixed(2));
-      const feeUsd = Number((totalUsd * 0.0005).toFixed(2));
-      const tx: PortfolioTransaction = {
-        id: `tx-${Date.now()}`,
-        timestamp: '2026-11-25 ' + new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
-        accountType: payload.accountType,
-        symbol: payload.symbol,
-        side: payload.side,
-        quantity: payload.quantity,
-        price: payload.price,
-        totalUsd,
-        feeUsd,
-        status: payload.accountType === 'Simulated' ? 'Executed' : 'Settled',
-      };
-      setTransactions((prev) => [tx, ...prev]);
-
-      setHoldings((prev) => {
-        const existingIdx = prev.findIndex(
-          (h) => h.symbol === payload.symbol && h.accountType === payload.accountType
-        );
-        if (existingIdx === -1) {
-          if (payload.side === 'Sell') return prev;
-          return [
-            ...prev,
-            {
-              id: `h-${Date.now()}`,
-              symbol: payload.symbol,
-              accountType: payload.accountType,
-              quantity: payload.quantity,
-              avgEntryPrice: payload.price,
-              allocationTargetPct: 10,
-            },
-          ];
-        }
-        const existing = prev[existingIdx];
-        if (payload.side === 'Buy') {
-          const newQty = existing.quantity + payload.quantity;
-          const newAvg =
-            (existing.quantity * existing.avgEntryPrice + payload.quantity * payload.price) / newQty;
-          const copy = [...prev];
-          copy[existingIdx] = { ...existing, quantity: newQty, avgEntryPrice: newAvg };
-          return copy;
-        } else {
-          const newQty = existing.quantity - payload.quantity;
-          if (newQty <= 0.0001) {
-            return prev.filter((_, idx) => idx !== existingIdx);
-          }
-          const copy = [...prev];
-          copy[existingIdx] = { ...existing, quantity: newQty };
-          return copy;
-        }
-      });
-
-      pushToast({
-        title: `${payload.accountType} ${payload.side} recorded`,
-        description: `${payload.quantity} ${payload.symbol} @ ${payload.price}`,
-        variant: 'success',
-      });
+      kestrelApi
+        .placeOrder({
+          symbol: payload.symbol,
+          side: payload.side,
+          quantity: payload.quantity,
+          accountType: payload.accountType,
+        })
+        .then(async (tx) => {
+          setTransactions((prev) => [tx, ...prev]);
+          const [updatedHoldings, updatedSummary] = await Promise.all([
+            kestrelApi.listHoldings(100),
+            kestrelApi.getPortfolioSummary().catch(() => null),
+          ]);
+          setHoldings(updatedHoldings);
+          if (updatedSummary) setPortfolioSummary(updatedSummary);
+          pushToast({
+            title: `${tx.accountType} ${tx.side} executed`,
+            description: `${tx.quantity} ${tx.symbol} @ ${tx.price}`,
+            variant: 'success',
+          });
+        })
+        .catch((err) => showApiError('Order rejected', err));
     },
-    [pushToast]
+    [pushToast, showApiError]
   );
 
   const saveScreenerPreset = useCallback(
     (preset: Omit<ScreenerPreset, 'id'>) => {
-      const next: ScreenerPreset = { ...preset, id: `sp-${Date.now()}` };
-      setScreenerPresets((prev) => [next, ...prev]);
-      pushToast({ title: 'Screener preset saved', description: preset.name, variant: 'success' });
+      kestrelApi
+        .createScreenerPreset(preset)
+        .then((created) => {
+          setScreenerPresets((prev) => [created, ...prev]);
+          pushToast({ title: 'Screener preset saved', description: created.name, variant: 'success' });
+        })
+        .catch((err) => showApiError('Could not save screener preset', err));
     },
-    [pushToast]
+    [pushToast, showApiError]
   );
 
-  const deleteScreenerPreset = useCallback((id: string) => {
-    setScreenerPresets((prev) => prev.filter((p) => p.id !== id));
-  }, []);
+  const deleteScreenerPreset = useCallback(
+    (id: string) => {
+      kestrelApi
+        .deleteScreenerPreset(id)
+        .then(() => {
+          setScreenerPresets((prev) => prev.filter((p) => p.id !== id));
+        })
+        .catch((err) => showApiError('Could not delete screener preset', err));
+    },
+    [showApiError]
+  );
 
   const updateSettings = useCallback(
     (partial: Partial<UserSettingsState>) => {
-      setSettings((prev) => ({ ...prev, ...partial }));
-      pushToast({ title: 'Preferences updated', variant: 'success' });
+      const merged = { ...settings, ...partial };
+      const payload: Partial<UserSettingsState> = {
+        fullName: merged.fullName,
+        roleTitle: merged.roleTitle,
+        timezone: merged.timezone || 'UTC',
+        baseCurrency: merged.baseCurrency || 'USD',
+        defaultTimeframe: merged.defaultTimeframe || '1h',
+        confirmOrderTicket: merged.confirmOrderTicket,
+        liveTickSimulation: merged.liveTickSimulation,
+        sessionTimeoutMins: Math.max(5, Math.min(1440, merged.sessionTimeoutMins || 60)),
+        notifyInApp: merged.notifyInApp,
+        notifyEmail: merged.notifyEmail,
+        notifySound: merged.notifySound,
+        notifyEconomicHigh: merged.notifyEconomicHigh,
+        language: merged.language || 'English (US)',
+      };
+      if (partial.email && partial.email !== settings.email) {
+        payload.email = partial.email;
+      }
+      kestrelApi
+        .updateSettings(payload)
+        .then((updated) => {
+          setSettings(updated);
+          pushToast({ title: 'Preferences updated', variant: 'success' });
+        })
+        .catch((err) => showApiError('Could not update settings', err));
+    },
+    [settings, pushToast, showApiError]
+  );
+
+  const toggleConnectedAccount = useCallback(
+    (_id: string) => {
+      pushToast({
+        title: 'Broker connections are read-only',
+        description: 'Live broker linking is not enabled in this paper-trading release.',
+        variant: 'info',
+      });
     },
     [pushToast]
   );
 
-  const toggleConnectedAccount = useCallback((id: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      connectedAccounts: prev.connectedAccounts.map((acc) =>
-        acc.id === id
-          ? {
-              ...acc,
-              status: acc.status === 'Connected' ? 'Disconnected' : 'Connected',
-              lastSync: 'Just now',
-            }
-          : acc
-      ),
-    }));
-  }, []);
-
   const openCreateAlertModal = useCallback(
-    (symbol?: string) => {
+    (symbol?: string, prefill?: AlertModalPrefill) => {
       setAlertModalSymbol(symbol ?? selectedSymbol);
+      setAlertModalPrefill(prefill ?? null);
     },
     [selectedSymbol]
   );
 
   const closeCreateAlertModal = useCallback(() => {
     setAlertModalSymbol(null);
+    setAlertModalPrefill(null);
   }, []);
 
   const markNotificationsRead = useCallback(() => {
     setUnreadNotifications(0);
+    kestrelApi.markAllNotificationsRead().catch(() => {});
   }, []);
 
   const value = useMemo<PlatformContextValue>(
     () => ({
+      authReady,
+      isAuthenticated: Boolean(authUser),
+      authUser,
+      updateAuthUser,
+      completeAuth,
+      logout,
       theme,
       toggleTheme,
       setTheme,
@@ -479,6 +1433,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       openTechnicalAnalysis,
       timeframe,
       setTimeframe,
+      wsConnected,
+      subscribeCandleStream,
+      subscribeCandleRefresh,
+      subscribeTickStream,
       watchlists,
       activeWatchlistId,
       setActiveWatchlistId,
@@ -488,12 +1446,22 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       removeSymbolFromWatchlist,
       alerts,
       createAlert,
+      updateAlertPrice,
+      cancelAlert,
       deleteAlert,
       reactivateAlert,
       news,
+      newsStatus,
+      newsFilterSymbol,
+      setNewsFilterSymbol,
+      openNewsForSymbol,
       economicEvents,
+      refreshMarketData,
+      refreshCalendar,
       holdings,
       transactions,
+      portfolioSummary,
+      depositPortfolioCash,
       addPortfolioTransaction,
       screenerPresets,
       saveScreenerPreset,
@@ -504,15 +1472,26 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       isSearchModalOpen,
       setIsSearchModalOpen,
       alertModalSymbol,
+      alertModalPrefill,
       openCreateAlertModal,
       closeCreateAlertModal,
       toasts,
       pushToast,
       dismissToast,
       unreadNotifications,
+      notifications,
+      refreshNotifications,
       markNotificationsRead,
+      audioUnlockState,
+      unlockAlertAudio,
+      testAlertSound,
     }),
     [
+      authReady,
+      authUser,
+      updateAuthUser,
+      completeAuth,
+      logout,
       theme,
       toggleTheme,
       setTheme,
@@ -523,6 +1502,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       openChart,
       openTechnicalAnalysis,
       timeframe,
+      wsConnected,
+      subscribeCandleStream,
+      subscribeCandleRefresh,
+      subscribeTickStream,
       watchlists,
       activeWatchlistId,
       createWatchlist,
@@ -531,12 +1514,22 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       removeSymbolFromWatchlist,
       alerts,
       createAlert,
+      updateAlertPrice,
+      cancelAlert,
       deleteAlert,
       reactivateAlert,
       news,
+      newsStatus,
+      newsFilterSymbol,
+      setNewsFilterSymbol,
+      openNewsForSymbol,
       economicEvents,
+      refreshMarketData,
+      refreshCalendar,
       holdings,
       transactions,
+      portfolioSummary,
+      depositPortfolioCash,
       addPortfolioTransaction,
       screenerPresets,
       saveScreenerPreset,
@@ -546,13 +1539,19 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       toggleConnectedAccount,
       isSearchModalOpen,
       alertModalSymbol,
+      alertModalPrefill,
       openCreateAlertModal,
       closeCreateAlertModal,
       toasts,
       pushToast,
       dismissToast,
       unreadNotifications,
+      notifications,
+      refreshNotifications,
       markNotificationsRead,
+      audioUnlockState,
+      unlockAlertAudio,
+      testAlertSound,
     ]
   );
 

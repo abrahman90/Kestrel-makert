@@ -206,3 +206,152 @@ export function formatMetricNumber(val: number): string {
   if (val >= 10) return val.toFixed(1);
   return val.toFixed(2);
 }
+
+export interface PositionCandleLike {
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface PositionCandleReach {
+  hasCandles: boolean;
+  startIndex: number;
+  /** Bar index where the active reached region ends (exit bar or latest candle within box) */
+  exitIndex: number;
+  /** Price at exit (takeProfit if target hit, stopLoss if stop hit, otherwise latest close) */
+  exitPrice: number;
+  /** Furthest favorable price reached between entry and exitIndex, clamped at takeProfit */
+  reachedProfitPrice: number;
+  /** Bar index that achieved the furthest favorable excursion */
+  reachedProfitIndex: number;
+  /** True if at least one candle moved into profit past entryPrice */
+  hasProfitReach: boolean;
+  /** Furthest adverse price reached between entry and exitIndex, clamped at stopLoss */
+  reachedLossPrice: number;
+  /** Bar index that achieved the furthest adverse excursion */
+  reachedLossIndex: number;
+  /** True if at least one candle dipped into loss past entryPrice */
+  hasLossReach: boolean;
+  outcome: 'open' | 'target' | 'stop';
+}
+
+/**
+ * Compute TradingView-style dynamic candle reach for a Long or Short Position tool.
+ * Walks candles from entry bar (`pos.startIndex`) up to the right edge (`pos.endIndex`)
+ * or latest available candle, tracking both favorable and adverse price excursions and
+ * stopping if Take Profit or Stop Loss is hit first.
+ */
+export function computePositionCandleReach(
+  isLong: boolean,
+  pos: Pick<PositionDrawingData, 'entryPrice' | 'takeProfit' | 'stopLoss' | 'startIndex' | 'endIndex'>,
+  candles: readonly PositionCandleLike[]
+): PositionCandleReach {
+  const rawEndIndex = Math.round(pos.endIndex);
+  const startIdx = Math.max(0, Math.round(pos.startIndex));
+  const rawEnd = Math.max(startIdx, rawEndIndex);
+
+  if (candles.length === 0 || startIdx >= candles.length || rawEndIndex < 0) {
+    return {
+      hasCandles: false,
+      startIndex: startIdx,
+      exitIndex: startIdx,
+      exitPrice: pos.entryPrice,
+      reachedProfitPrice: pos.entryPrice,
+      reachedProfitIndex: startIdx,
+      hasProfitReach: false,
+      reachedLossPrice: pos.entryPrice,
+      reachedLossIndex: startIdx,
+      hasLossReach: false,
+      outcome: 'open',
+    };
+  }
+
+  const scanEnd = Math.min(candles.length - 1, rawEnd);
+  let reachedProfitPrice = pos.entryPrice;
+  let reachedProfitIndex = startIdx;
+  let reachedLossPrice = pos.entryPrice;
+  let reachedLossIndex = startIdx;
+  let exitIndex = scanEnd;
+  let exitPrice = candles[scanEnd].close;
+  let outcome: 'open' | 'target' | 'stop' = 'open';
+
+  for (let i = startIdx; i <= scanEnd; i++) {
+    const c = candles[i];
+    if (!c) continue;
+
+    if (isLong) {
+      const clampedHigh = Math.min(pos.takeProfit, c.high);
+      if (clampedHigh > reachedProfitPrice) {
+        reachedProfitPrice = clampedHigh;
+        reachedProfitIndex = i;
+      }
+      const clampedLow = Math.max(pos.stopLoss, c.low);
+      if (clampedLow < reachedLossPrice) {
+        reachedLossPrice = clampedLow;
+        reachedLossIndex = i;
+      }
+      const hitTarget = c.high >= pos.takeProfit;
+      const hitStop = c.low <= pos.stopLoss;
+      if (hitTarget || hitStop) {
+        exitIndex = i;
+        if (hitStop && !hitTarget) {
+          outcome = 'stop';
+          exitPrice = pos.stopLoss;
+        } else if (hitTarget && !hitStop) {
+          outcome = 'target';
+          exitPrice = pos.takeProfit;
+        } else {
+          // Both touched on same bar: resolve by close side relative to entry
+          outcome = c.close >= pos.entryPrice ? 'target' : 'stop';
+          exitPrice = outcome === 'target' ? pos.takeProfit : pos.stopLoss;
+        }
+        break;
+      }
+    } else {
+      const clampedLow = Math.max(pos.takeProfit, c.low);
+      if (clampedLow < reachedProfitPrice) {
+        reachedProfitPrice = clampedLow;
+        reachedProfitIndex = i;
+      }
+      const clampedHigh = Math.min(pos.stopLoss, c.high);
+      if (clampedHigh > reachedLossPrice) {
+        reachedLossPrice = clampedHigh;
+        reachedLossIndex = i;
+      }
+      const hitTarget = c.low <= pos.takeProfit;
+      const hitStop = c.high >= pos.stopLoss;
+      if (hitTarget || hitStop) {
+        exitIndex = i;
+        if (hitStop && !hitTarget) {
+          outcome = 'stop';
+          exitPrice = pos.stopLoss;
+        } else if (hitTarget && !hitStop) {
+          outcome = 'target';
+          exitPrice = pos.takeProfit;
+        } else {
+          outcome = c.close <= pos.entryPrice ? 'target' : 'stop';
+          exitPrice = outcome === 'target' ? pos.takeProfit : pos.stopLoss;
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    hasCandles: true,
+    startIndex: startIdx,
+    exitIndex,
+    exitPrice,
+    reachedProfitPrice,
+    reachedProfitIndex,
+    hasProfitReach: isLong
+      ? reachedProfitPrice > pos.entryPrice
+      : reachedProfitPrice < pos.entryPrice,
+    reachedLossPrice,
+    reachedLossIndex,
+    hasLossReach: isLong
+      ? reachedLossPrice < pos.entryPrice
+      : reachedLossPrice > pos.entryPrice,
+    outcome,
+  };
+}

@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+README.md
+.idea/
+
+backend/target/
+backend/data/
+backend/redis-data-backup.tgz

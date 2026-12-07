@@ -3,7 +3,9 @@ import { Activity, BellPlus, CandlestickChart, Search, X } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { AlertCondition, MarketCategory } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
+import { getDefaultAlertCondition, roundPriceToDecimals } from '../../utils/alertHelpers';
 import { Button, Input, Modal, PriceChangeText, Select } from '../ui/DesignSystem';
+import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
 
 const SEARCH_CATS: MarketCategory[] = ['All', 'Forex', 'Crypto', 'Stocks', 'Indices', 'Commodities'];
 
@@ -133,19 +135,24 @@ export function GlobalSearchModal() {
                     highlighted ? 'bg-[var(--bg-panel)]' : 'hover:bg-[var(--bg-panel)]/60'
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold font-mono text-[var(--text-primary)]">
-                        {inst.symbol}
-                      </span>
-                      <span className="text-xs text-[var(--text-secondary)] truncate">
-                        {inst.name}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5 mt-0.5">
-                      <span>{inst.category}</span>
-                      <span>·</span>
-                      <span>{inst.exchange}</span>
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <InstrumentLogo symbol={inst.symbol} category={inst.category} size={24} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold font-mono text-[var(--text-primary)]">
+                          {inst.symbol}
+                        </span>
+                        <span className="text-xs text-[var(--text-secondary)] truncate">
+                          {inst.name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5 mt-0.5">
+                        <span>{inst.category}</span>
+                        <span>·</span>
+                        <span className="font-medium text-[var(--text-secondary)]">
+                          {getInstrumentServerName(inst)}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -198,28 +205,47 @@ export function GlobalSearchModal() {
 }
 
 export function CreateAlertModal() {
-  const { alertModalSymbol, closeCreateAlertModal, instruments, createAlert } = usePlatform();
-  const [symbol, setSymbol] = useState(alertModalSymbol ?? 'NVDA');
+  const { alertModalSymbol, alertModalPrefill, closeCreateAlertModal, instruments, createAlert } =
+    usePlatform();
+  const [symbol, setSymbol] = useState(alertModalSymbol ?? instruments[0]?.symbol ?? 'NVDA');
   const [condition, setCondition] = useState<AlertCondition>('Crossing Up');
   const [targetPrice, setTargetPrice] = useState('');
   const [expiresAt, setExpiresAt] = useState('2026-12-31 23:59');
   const [note, setNote] = useState('');
   const [methods, setMethods] = useState<('In-App' | 'Email' | 'Webhook')[]>(['In-App', 'Email']);
 
-  const selectedInst = instruments.find((i) => i.symbol === symbol) ?? instruments[0];
+  const instrumentsRef = React.useRef(instruments);
+  instrumentsRef.current = instruments;
+
+  const selectedInst = instruments.find((i) => i.symbol === symbol) ?? instruments[0] ?? null;
 
   useEffect(() => {
-    if (alertModalSymbol) {
-      setSymbol(alertModalSymbol);
-      const inst = instruments.find((i) => i.symbol === alertModalSymbol);
-      if (inst) {
-        const factor = Math.pow(10, inst.decimals);
-        const suggested = Math.round(inst.price * 1.005 * factor) / factor;
-        setTargetPrice(String(suggested));
+    if (!alertModalSymbol) return;
+    const list = instrumentsRef.current;
+    const targetSym = list.some((i) => i.symbol === alertModalSymbol)
+      ? alertModalSymbol
+      : list[0]?.symbol ?? alertModalSymbol;
+    setSymbol(targetSym);
+    const inst = list.find((i) => i.symbol === targetSym);
+    if (inst) {
+      if (
+        alertModalPrefill?.targetPrice !== undefined &&
+        Number.isFinite(alertModalPrefill.targetPrice) &&
+        alertModalPrefill.targetPrice > 0
+      ) {
+        const rounded = roundPriceToDecimals(alertModalPrefill.targetPrice, inst.decimals);
+        setTargetPrice(rounded.toFixed(inst.decimals));
+        setCondition(
+          alertModalPrefill.condition ?? getDefaultAlertCondition(rounded, inst.price)
+        );
+      } else {
+        const suggested = roundPriceToDecimals(inst.price * 1.005, inst.decimals);
+        setTargetPrice(suggested.toFixed(inst.decimals));
+        setCondition(alertModalPrefill?.condition ?? 'Crossing Up');
       }
-      setNote('');
     }
-  }, [alertModalSymbol, instruments]);
+    setNote('');
+  }, [alertModalSymbol, alertModalPrefill]);
 
   const toggleMethod = (m: 'In-App' | 'Email' | 'Webhook') => {
     setMethods((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
@@ -228,9 +254,9 @@ export function CreateAlertModal() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = parseFloat(targetPrice);
-    if (!Number.isFinite(numeric) || numeric <= 0) return;
+    if (!selectedInst || !Number.isFinite(numeric) || numeric <= 0) return;
     createAlert({
-      symbol,
+      symbol: selectedInst.symbol,
       condition,
       targetPrice: numeric,
       notificationMethod: methods.length > 0 ? methods : ['In-App'],
@@ -239,6 +265,8 @@ export function CreateAlertModal() {
     });
     closeCreateAlertModal();
   };
+
+  if (alertModalSymbol === null) return null;
 
   return (
     <Modal
@@ -254,7 +282,7 @@ export function CreateAlertModal() {
               Instrument
             </label>
             <Select
-              value={symbol}
+              value={selectedInst?.symbol ?? symbol}
               onChange={(e) => {
                 const nextSym = e.target.value;
                 setSymbol(nextSym);
@@ -275,8 +303,14 @@ export function CreateAlertModal() {
               Current Price
             </label>
             <div className="h-8 px-2.5 flex items-center justify-between bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded text-xs font-mono tabular-nums text-[var(--text-primary)]">
-              <span>{formatPrice(selectedInst.price, selectedInst.decimals)}</span>
-              <PriceChangeText value={selectedInst.change} percent={selectedInst.changePercent} />
+              {selectedInst ? (
+                <>
+                  <span>{formatPrice(selectedInst.price, selectedInst.decimals)}</span>
+                  <PriceChangeText value={selectedInst.change} percent={selectedInst.changePercent} />
+                </>
+              ) : (
+                <span className="text-[var(--text-muted)]">Loading...</span>
+              )}
             </div>
           </div>
         </div>

@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, BookmarkPlus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, BookmarkPlus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { kestrelApi } from '../../api/kestrelApi';
 import { usePlatform } from '../../context/PlatformContext';
-import { MarketCategory, ScreenerPreset } from '../../types/market';
+import { Instrument, MarketCategory, ScreenerPreset } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
 import {
   Button,
@@ -13,6 +14,7 @@ import {
   Select,
   SignalLabel,
 } from '../ui/DesignSystem';
+import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
 
 type SortKey = 'symbol' | 'price' | 'changePercent' | 'volume24h' | 'rsi14' | 'marketCap';
 
@@ -39,6 +41,42 @@ export function ScreenerScreen() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [serverItems, setServerItems] = useState<Instrument[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Run the real backend screener (POST /api/v1/screener/run) whenever filters or sort change
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    kestrelApi
+      .runScreener({
+        category,
+        minPrice,
+        maxPrice,
+        minChangePct,
+        maxChangePct,
+        minRsi,
+        maxRsi,
+        maFilter,
+        sortBy: sortKey,
+        sortDir,
+        page: 0,
+        size: 100,
+      })
+      .then((items) => {
+        if (!cancelled) setServerItems(items);
+      })
+      .catch(() => {
+        if (!cancelled) setServerItems(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [category, minPrice, maxPrice, minChangePct, maxChangePct, minRsi, maxRsi, maFilter, sortKey, sortDir, refreshTick]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -74,6 +112,33 @@ export function ScreenerScreen() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    // Prefer real backend screener results, overlaid with latest WebSocket live tick prices
+    if (serverItems !== null) {
+      const liveBySym = new Map(instruments.map((i) => [i.symbol, i]));
+      return serverItems
+        .map((item) => {
+          const live = liveBySym.get(item.symbol);
+          return live
+            ? {
+                ...item,
+                price: live.price,
+                bid: live.bid,
+                ask: live.ask,
+                change: live.change,
+                changePercent: live.changePercent,
+              }
+            : item;
+        })
+        .filter((inst) => {
+          if (!q) return true;
+          return (
+            inst.symbol.toLowerCase().includes(q) ||
+            inst.name.toLowerCase().includes(q) ||
+            inst.exchange.toLowerCase().includes(q)
+          );
+        });
+    }
+
     const list = instruments.filter((inst) => {
       if (category !== 'All' && inst.category !== category) return false;
       if (
@@ -125,6 +190,7 @@ export function ScreenerScreen() {
     maFilter,
     sortKey,
     sortDir,
+    serverItems,
   ]);
 
   const SortIndicator = ({ col }: { col: SortKey }) => {
@@ -149,6 +215,10 @@ export function ScreenerScreen() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button variant="ghost" onClick={() => setRefreshTick((t) => t + 1)} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Scanning...' : 'Refresh'}
+          </Button>
           <Button variant="ghost" onClick={resetFilters}>
             <RotateCcw className="w-3.5 h-3.5" />
             Reset Filters
@@ -369,9 +439,14 @@ export function ScreenerScreen() {
                     className="hover:bg-[var(--bg-panel)]/70 transition-colors cursor-pointer"
                   >
                     <td className="px-4 py-2.5">
-                      <div className="font-mono font-semibold text-[var(--text-primary)]">{item.symbol}</div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-[180px]">
-                        {item.name}
+                      <div className="flex items-center gap-2.5">
+                        <InstrumentLogo symbol={item.symbol} category={item.category} size={22} />
+                        <div>
+                          <div className="font-mono font-semibold text-[var(--text-primary)]">{item.symbol}</div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-[180px]">
+                            {getInstrumentServerName(item)} · {item.name}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="px-3 py-2.5 text-[var(--text-secondary)]">

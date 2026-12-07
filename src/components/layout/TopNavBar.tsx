@@ -1,16 +1,21 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Bell,
+  LogOut,
   Menu,
   Moon,
   Search,
   Settings,
+  Shield,
   Sun,
   TrendingUp,
+  VolumeX,
   ChevronDown,
 } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { MarketCategory, NavSection } from '../../types/market';
+import { isAdminUser } from '../../utils/adminGuard';
+import { UserAvatar } from '../ui/UserAvatar';
 
 const CATEGORIES: MarketCategory[] = ['All', 'Forex', 'Crypto', 'Stocks', 'Indices', 'Commodities'];
 
@@ -22,8 +27,15 @@ const QUICK_NAV: { id: NavSection; label: string }[] = [
   { id: 'calendar', label: 'Calendar' },
 ];
 
-export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void }) {
+export function TopNavBar({
+  onToggleMobileNav,
+  onOpenAdmin,
+}: {
+  onToggleMobileNav: () => void;
+  onOpenAdmin?: () => void;
+}) {
   const {
+    authUser,
     theme,
     toggleTheme,
     activeScreen,
@@ -33,14 +45,18 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
     setIsSearchModalOpen,
     alerts,
     unreadNotifications,
+    notifications,
+    refreshNotifications,
     markNotificationsRead,
+    audioUnlockState,
+    unlockAlertAudio,
     settings,
     openChart,
+    logout,
   } = usePlatform();
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [avatarFailed, setAvatarFailed] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
 
@@ -66,16 +82,20 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
         <button
           type="button"
           onClick={onToggleMobileNav}
+          title="Open navigation menu"
           aria-label="Toggle navigation sidebar"
-          className="lg:hidden p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+          className={`${
+            activeScreen === 'charts' ? 'flex' : 'lg:hidden flex'
+          } p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer`}
         >
           <Menu className="w-4 h-4" />
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveScreen('overview')}
-          className="flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer group"
+          onClick={() => setActiveScreen('charts')}
+          title="Open Kestrel Chart Workspace"
+          className="flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
         >
           <svg
             width="22"
@@ -159,15 +179,31 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
         </div>
       </div>
 
-      {/* Right Zone: Notifications, Theme Toggle, Settings, Profile */}
+      {/* Right Zone: Audio Unlock, Notifications, Theme Toggle, Settings, Profile */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {settings.notifySound && audioUnlockState === 'locked' && (
+          <button
+            type="button"
+            onClick={() => void unlockAlertAudio()}
+            title="Click to unlock browser alert sound"
+            className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded border border-[#F0B90B]/40 bg-[#F0B90B]/12 text-[11px] font-medium text-[#F0B90B] hover:bg-[#F0B90B]/20 transition-colors cursor-pointer"
+          >
+            <VolumeX className="w-3.5 h-3.5" />
+            <span>Enable alert sound</span>
+          </button>
+        )}
+
         {/* Notifications Popover */}
         <div className="relative" ref={notifRef}>
           <button
             type="button"
             onClick={() => {
-              setNotifOpen((prev) => !prev);
-              markNotificationsRead();
+              const nextOpen = !notifOpen;
+              setNotifOpen(nextOpen);
+              if (nextOpen) {
+                void refreshNotifications();
+                markNotificationsRead();
+              }
             }}
             aria-label="Notifications"
             className="relative p-2 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
@@ -181,10 +217,10 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-1.5 w-80 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-md shadow-xl z-50 overflow-hidden">
+            <div className="absolute right-0 mt-1.5 w-96 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-md shadow-xl z-50 overflow-hidden">
               <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  Alert Activity
+                  Notification History
                 </span>
                 <button
                   type="button"
@@ -197,11 +233,66 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
                   Manage Alerts
                 </button>
               </div>
-              <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-                {triggeredAlerts.length === 0 ? (
+              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                {notifications.length === 0 && triggeredAlerts.length === 0 ? (
                   <p className="p-4 text-xs text-[var(--text-secondary)] text-center">
-                    No triggered alerts yet.
+                    No alert notifications yet.
                   </p>
+                ) : notifications.length > 0 ? (
+                  notifications.slice(0, 20).map((n) => {
+                    const statusColor =
+                      n.deliveryStatus === 'SENT'
+                        ? 'bg-[#089981]/15 text-[#089981] border-[#089981]/30'
+                        : n.deliveryStatus === 'FAILED'
+                        ? 'bg-[#F23645]/15 text-[#F23645] border-[#F23645]/30'
+                        : n.deliveryStatus === 'PENDING'
+                        ? 'bg-[#2962FF]/15 text-[#60A5FA] border-[#2962FF]/30'
+                        : 'bg-[var(--bg-panel)] text-[var(--text-muted)] border-[var(--border-subtle)]';
+                    const matchedAlert = n.alertId ? alerts.find((a) => a.id === n.alertId) : undefined;
+                    return (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          if (matchedAlert?.symbol) {
+                            openChart(matchedAlert.symbol);
+                          } else {
+                            setActiveScreen('alerts');
+                          }
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-[var(--bg-panel)] transition-colors cursor-pointer space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[9.5px] text-[var(--text-secondary)]">
+                              {n.channel}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] font-semibold ${statusColor}`}
+                              title={n.failureReason || undefined}
+                            >
+                              {n.deliveryStatus}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                            {new Date(n.sentAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-primary)] leading-snug">
+                          {n.message}
+                        </p>
+                        {n.failureReason && (
+                          <p className="text-[10px] text-[#F23645] truncate" title={n.failureReason}>
+                            {n.failureReason}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })
                 ) : (
                   triggeredAlerts.map((al) => (
                     <button
@@ -265,39 +356,57 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
             onClick={() => setProfileOpen((p) => !p)}
             className="flex items-center gap-2 pl-1.5 pr-2 py-1 rounded hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
           >
-            {!avatarFailed ? (
-              <img
-                src="/src/assets/images/avatar_analyst_user_1795600914271.jpg"
-                alt={settings.fullName}
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarFailed(true)}
-                className="w-6 h-6 rounded object-cover border border-[var(--border-subtle)]"
-              />
-            ) : (
-              <div className="w-6 h-6 rounded bg-[#2962FF]/20 text-[#2962FF] text-[10px] font-semibold flex items-center justify-center">
-                SD
-              </div>
-            )}
+            <UserAvatar
+              userId={authUser?.id}
+              fullName={settings.fullName || authUser?.fullName}
+              email={settings.email || authUser?.email}
+              avatarUrl={authUser?.avatarUrl}
+              avatarVersion={authUser?.avatarVersion}
+              size="xs"
+            />
             <span className="hidden md:inline text-xs font-medium text-[var(--text-primary)] whitespace-nowrap max-w-[110px] truncate">
-              {settings.fullName}
+              {settings.fullName || authUser?.fullName}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] hidden md:inline" />
           </button>
 
           {profileOpen && (
             <div className="absolute right-0 mt-1.5 w-60 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-md shadow-xl z-50 overflow-hidden">
-              <div className="px-3.5 py-3 border-b border-[var(--border-subtle)]">
-                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {settings.fullName}
-                </p>
-                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                  {settings.roleTitle}
-                </p>
-                <p className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
-                  {settings.email}
-                </p>
+              <div className="px-3.5 py-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5">
+                <UserAvatar
+                  userId={authUser?.id}
+                  fullName={settings.fullName || authUser?.fullName}
+                  email={settings.email || authUser?.email}
+                  avatarUrl={authUser?.avatarUrl}
+                  avatarVersion={authUser?.avatarVersion}
+                  size="md"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {settings.fullName || authUser?.fullName}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {settings.roleTitle || authUser?.roleTitle}
+                  </p>
+                  <p className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                    {settings.email || authUser?.email}
+                  </p>
+                </div>
               </div>
               <div className="p-1.5 space-y-0.5">
+                {isAdminUser(authUser) && onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onOpenAdmin();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-[#D8B4FE] hover:bg-[#AB47BC]/15 rounded cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5 text-[#AB47BC]" />
+                    <span>Admin</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -319,6 +428,17 @@ export function TopNavBar({ onToggleMobileNav }: { onToggleMobileNav: () => void
                 >
                   <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                   <span>Account & Preferences</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    logout();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[#F23645] hover:bg-[#F23645]/10 rounded cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
                 </button>
               </div>
             </div>
