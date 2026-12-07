@@ -2,7 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -20,18 +20,24 @@
   --color-down: #F23645;
   --color-accent: #2962FF;
   --color-warning: #D99B00;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
 }
 
 .dark {
-  --bg-canvas: #0B0E11;
-  --bg-panel: #131820;
-  --bg-surface: #171D26;
-  --bg-elevated: #1C2430;
-  --border-subtle: #27313D;
-  --border-strong: #323E4D;
-  --text-primary: #E8EDF3;
-  --text-secondary: #929EAD;
-  --text-muted: #606D7E;
+  --bg-canvas: #131722;
+  --bg-surface: #1E222D;
+  --bg-panel: #181D27;
+  --bg-elevated: #232836;
+  --border-subtle: #2A2E39;
+  --border-strong: #363C4E;
+  --text-primary: #D1D4DC;
+  --text-secondary: #787B86;
+  --text-muted: #5D606B;
   --color-up: #089981;
   --color-down: #F23645;
   --color-accent: #2962FF;
@@ -44,6 +50,8 @@
   #root {
     height: 100%;
     font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .tabular-nums {
@@ -70,6 +78,77 @@
   background: rgba(120, 123, 134, 0.48);
 }
 
+/* TradingView-style hover-reveal thin 6px rounded scrollbar for watchlist & details panes */
+.tv-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.tv-scroll:hover {
+  scrollbar-color: rgba(120, 123, 134, 0.36) transparent;
+}
+
+.tv-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tv-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tv-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+  transition: background-color 150ms ease;
+}
+
+.tv-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(120, 123, 134, 0.36);
+}
+
+.tv-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 123, 134, 0.56);
+}
+
+/* KestrelLoader pure-CSS animations */
+@keyframes kestrel-loader-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes kestrel-loader-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.88;
+  }
+}
+
+.kestrel-loader-orbit {
+  animation: kestrel-loader-orbit 1.55s linear infinite;
+}
+
+.kestrel-loader-core {
+  animation: kestrel-loader-pulse 2.2s ease-in-out infinite;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -77,5 +156,10 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .kestrel-loader-orbit,
+  .kestrel-loader-core {
+    animation: none !important;
   }
 }

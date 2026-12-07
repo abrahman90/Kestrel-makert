@@ -1,0 +1,17 @@
+# Runtime-only image: the jar is built on the host (no Maven download in Docker).
+# glibc-based JRE instead of Alpine/musl.
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+
+RUN groupadd --system kestrel && useradd --system --gid kestrel --no-create-home kestrel
+
+COPY target/kestrel-backend-0.1.0-SNAPSHOT.jar /app/app.jar
+RUN chown -R kestrel:kestrel /app
+
+USER kestrel
+
+EXPOSE 8080 8081
+
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0 -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

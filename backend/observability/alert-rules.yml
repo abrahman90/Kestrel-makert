@@ -1,0 +1,72 @@
+groups:
+  - name: kestrel-backend-alerts
+    rules:
+      - alert: KestrelBackendDown
+        expr: up{job="kestrel-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kestrel backend is down"
+          description: "Prometheus cannot scrape kestrel-backend management endpoint for over 1 minute."
+
+      - alert: KestrelHighHttpErrorRate
+        expr: >
+          sum(rate(http_server_requests_seconds_count{outcome="SERVER_ERROR"}[5m]))
+          /
+          clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kestrel HTTP 5xx error rate > 5%"
+          description: "Server error ratio exceeded 5% over the last 5 minutes."
+
+      - alert: KestrelNoMarketTicks
+        expr: kestrel_marketdata_last_tick_age_seconds > 120
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "No market ticks received for over 2 minutes"
+          description: "Last market tick age is {{ $value }}s (> 120s). Check the active MarketDataProvider and Kafka broker."
+
+      - alert: KestrelKafkaConsumerLagGrowing
+        expr: deriv(kestrel_marketdata_kafka_consumer_lag[5m]) > 0 and kestrel_marketdata_kafka_consumer_lag > 100
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag is growing"
+          description: "Kafka consumer lag has been growing for 3m and currently sits at {{ $value }} records."
+
+  - name: kestrel-news-alerts
+    rules:
+      # State encoding: 0=DISABLED, 1=SEED, 2=ACTIVE, 3=DEGRADED.
+      # All rules require kestrel_news_provider_state >= 2 so alerts stay silent when DISABLED or SEED.
+      - alert: KestrelNewsSyncStale
+        expr: kestrel_news_provider_state >= 2 and kestrel_news_sync_last_success_age_seconds > 900
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Finnhub news sync has not succeeded for > 3 intervals (15m)"
+          description: "Seconds since last successful news sync is {{ $value }}s while news state is ACTIVE/DEGRADED."
+
+      - alert: KestrelNewsCircuitBreakerOpen
+        expr: kestrel_news_provider_state >= 2 and kestrel_news_finnhub_circuit_breaker_state == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Finnhub news circuit breaker has been OPEN for > 15 minutes"
+          description: "Finnhub upstream requests are failing; existing news articles continue serving from PostgreSQL."
+
+      - alert: KestrelNewsBudgetExhaustedRepeatedly
+        expr: kestrel_news_provider_state >= 2 and increase(kestrel_news_sync_runs_total{outcome="budget_exhausted"}[30m]) >= 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Finnhub news request budget exhausted repeatedly"
+          description: "At least 3 Finnhub sync runs hit the request budget limit within the last 30 minutes."

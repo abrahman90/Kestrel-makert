@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { CandlestickChart, RotateCcw, Sliders } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CandlestickChart, RefreshCw, RotateCcw, Sliders } from 'lucide-react';
+import { kestrelApi } from '../../api/kestrelApi';
 import { usePlatform } from '../../context/PlatformContext';
-import { generateCandlesForInstrument } from '../../data/mockMarketData';
-import { Timeframe } from '../../types/market';
+import { Candle, Timeframe } from '../../types/market';
+import { formatCandleCountdown, getRemainingCandleSeconds } from '../../utils/candleTimer';
 import {
   calculateATR,
   calculateBollingerBands,
@@ -22,6 +23,8 @@ import {
   Select,
   SignalLabel,
 } from '../ui/DesignSystem';
+import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
+import { KestrelLoader } from '../ui/KestrelLoader';
 
 const TF_OPTIONS: { value: Timeframe; label: string }[] = [
   { value: '15m', label: '15m' },
@@ -32,8 +35,15 @@ const TF_OPTIONS: { value: Timeframe; label: string }[] = [
 ];
 
 export function TechnicalAnalysisScreen() {
-  const { instruments, selectedSymbol, setSelectedSymbol, timeframe, setTimeframe, openChart } =
-    usePlatform();
+  const {
+    instruments,
+    selectedSymbol,
+    setSelectedSymbol,
+    timeframe,
+    setTimeframe,
+    openChart,
+    subscribeCandleStream,
+  } = usePlatform();
 
   const instrument = useMemo(
     () => instruments.find((i) => i.symbol === selectedSymbol) ?? instruments[0],
@@ -65,12 +75,98 @@ export function TechnicalAnalysisScreen() {
     setMacdSignal(9);
   };
 
-  const candles = useMemo(
-    () => generateCandlesForInstrument(instrument, timeframe, 180),
-    [instrument, timeframe]
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [loadingCandles, setLoadingCandles] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [countdown, setCountdown] = useState(() =>
+    formatCandleCountdown(getRemainingCandleSeconds(timeframe), timeframe)
   );
 
+  useEffect(() => {
+    const tick = () => setCountdown(formatCandleCountdown(getRemainingCandleSeconds(timeframe), timeframe));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [timeframe]);
+
+  useEffect(() => {
+    if (!instrument?.symbol) return;
+    let cancelled = false;
+    setLoadingCandles(true);
+    kestrelApi
+      .getCandles(instrument.symbol, timeframe, 300)
+      .then((series) => {
+        if (!cancelled) {
+          setCandles(series);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingCandles(false);
+      });
+
+    const unsub = subscribeCandleStream(instrument.symbol, timeframe, (incoming) => {
+      setCandles((prev) => {
+        if (prev.length === 0) return [incoming];
+        const last = prev[prev.length - 1];
+        if (last.time === incoming.time) return [...prev.slice(0, -1), incoming];
+        if (incoming.time > last.time) return [...prev.slice(-299), incoming];
+        return prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [instrument?.symbol, timeframe, subscribeCandleStream, refreshTick]);
+
+  // Keep latest candle close synced with live WebSocket / quote ticks
+  useEffect(() => {
+    if (!instrument?.price || instrument.price <= 0) return;
+    setCandles((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      if (last.close === instrument.price) return prev;
+      return [
+        ...prev.slice(0, -1),
+        {
+          ...last,
+          high: Math.max(last.high, instrument.price),
+          low: Math.min(last.low, instrument.price),
+          close: instrument.price,
+        },
+      ];
+    });
+  }, [instrument?.price]);
+
   const analysis = useMemo(() => {
+    if (!instrument || candles.length === 0) {
+      const price = instrument?.price ?? 0;
+      return {
+        lastPrice: price,
+        rsi: 50,
+        emaFastVal: price,
+        emaSlowVal: price,
+        smaVal: price,
+        bbUpper: price,
+        bbMiddle: price,
+        bbLower: price,
+        bbWidthPct: 0,
+        macdLine: 0,
+        macdSig: 0,
+        macdHist: 0,
+        atr: 0,
+        atrPct: 0,
+        swingHigh: price,
+        swingLow: price,
+        fibLevels: [] as { ratio: number; label: string; price: number }[],
+        patterns: [] as ReturnType<typeof detectCandlestickPatterns>,
+        buyVotes: 0,
+        sellVotes: 0,
+        consensus: 'Neutral' as const,
+      };
+    }
     const closes = candles.map((c) => c.close);
     const lastPrice = closes[closes.length - 1];
 
@@ -174,6 +270,14 @@ export function TechnicalAnalysisScreen() {
       ? 'Bearish momentum — sellers hold edge'
       : 'Neutral equilibrium — balanced momentum';
 
+  if (!instrument) {
+    return (
+      <div className="p-6">
+        <KestrelLoader variant="inline" label="Loading market instruments..." />
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 lg:p-6 space-y-4 max-w-[1600px] mx-auto">
       {/* Header & Controls */}
@@ -202,6 +306,11 @@ export function TechnicalAnalysisScreen() {
 
           <SegmentedTabs options={TF_OPTIONS} value={timeframe} onChange={setTimeframe} />
 
+          <Button variant="ghost" onClick={() => setRefreshTick((t) => t + 1)} disabled={loadingCandles}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingCandles ? 'animate-spin' : ''}`} />
+            {loadingCandles ? 'Loading...' : 'Refresh'}
+          </Button>
+
           <Button variant="primary" onClick={() => openChart(instrument.symbol)}>
             <CandlestickChart className="w-3.5 h-3.5" />
             Open Chart
@@ -212,15 +321,19 @@ export function TechnicalAnalysisScreen() {
       {/* Instrument Consensus Strip */}
       <Panel className="p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-bold font-mono text-[var(--text-primary)]">
-                {instrument.symbol}
-              </span>
-              <span className="text-xs text-[var(--text-secondary)]">{instrument.name}</span>
-            </div>
-            <div className="text-xs text-[var(--text-muted)] mt-0.5">
-              {instrument.exchange} · Timeframe: {timeframe}
+          <div className="flex items-center gap-2.5">
+            <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={28} />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-base font-bold font-mono text-[var(--text-primary)]">
+                  {instrument.symbol}
+                </span>
+                <span className="text-xs text-[var(--text-secondary)]">{instrument.name}</span>
+              </div>
+              <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                {getInstrumentServerName(instrument)} · {timeframe} (closes in{' '}
+                <span className="font-mono text-[var(--text-primary)]">{countdown}</span>) · {candles.length} live bars
+              </div>
             </div>
           </div>
           <div className="pl-4 border-l border-[var(--border-subtle)]">
@@ -258,7 +371,15 @@ export function TechnicalAnalysisScreen() {
       </Panel>
 
       {/* Main Grid: Indicator Breakdown + Configuration Panel */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      <div className="relative grid grid-cols-1 xl:grid-cols-3 gap-4">
+        {loadingCandles && (
+          <KestrelLoader
+            variant="overlay"
+            size="sm"
+            label={`Loading ${instrument.symbol} technical indicators...`}
+            className="rounded-md"
+          />
+        )}
         {/* Left 2 Columns: Oscillators, Moving Averages, Volatility & Fibonacci */}
         <div className="xl:col-span-2 space-y-4">
           {/* Core Oscillators & Volatility Cards */}
