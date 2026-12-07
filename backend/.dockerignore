@@ -1,6 +1,0 @@
-.git/
-.idea/
-*.iml
-.env
-*.log
-!target/kestrel-backend-0.1.0-SNAPSHOT.jar

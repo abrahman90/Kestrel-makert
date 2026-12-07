@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Crosshair,
@@ -16,16 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import { getDrawingToolDef } from '../../data/drawingToolsCatalog';
-import { ChartDrawing, IndicatorConfig, Instrument, Timeframe } from '../../types/market';
-import { formatTimeframeShortLabel } from '../../utils/candleTimer';
+import { ChartDrawing, Timeframe } from '../../types/market';
 import { Input, Select } from '../ui/DesignSystem';
-import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
 import { VisualOrderAction } from './DrawingContextualToolbar';
 
 interface DrawingObjectManagerProps {
-  instrument?: Instrument;
-  indicators?: IndicatorConfig[];
-  onToggleIndicator?: (id: IndicatorConfig['id']) => void;
   drawings: ChartDrawing[];
   selectedId: string | null;
   currentTimeframe?: Timeframe;
@@ -39,9 +33,6 @@ interface DrawingObjectManagerProps {
 }
 
 export function DrawingObjectManager({
-  instrument,
-  indicators = [],
-  onToggleIndicator,
   drawings,
   selectedId,
   currentTimeframe,
@@ -71,7 +62,6 @@ export function DrawingObjectManager({
       const def = getDrawingToolDef(d.tool);
       return (
         d.name.toLowerCase().includes(q) ||
-        (d.labelText ?? d.text ?? '').toLowerCase().includes(q) ||
         d.category.toLowerCase().includes(q) ||
         (def?.name.toLowerCase().includes(q) ?? false)
       );
@@ -137,46 +127,6 @@ export function DrawingObjectManager({
 
       {/* Object List Grouped */}
       <div className="flex-1 overflow-y-auto">
-        {/* Instrument Root & Active Indicators (TradingView Object Tree style) */}
-        {instrument && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50">
-            <div className="px-3 py-2 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-              <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={20} />
-              <span className="font-mono truncate">
-                {instrument.symbol} · {getInstrumentServerName(instrument)}
-                {currentTimeframe ? `, ${formatTimeframeShortLabel(currentTimeframe)}` : ''}
-              </span>
-            </div>
-            {indicators.filter((ind) => ind.enabled).length > 0 && (
-              <div className="pb-1.5 divide-y divide-[var(--border-subtle)]/30">
-                {indicators
-                  .filter((ind) => ind.enabled)
-                  .map((ind) => (
-                    <div
-                      key={ind.id}
-                      className="group px-3 pl-5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-panel)]/60"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Activity className="w-3 h-3 shrink-0" style={{ color: ind.color }} />
-                        <span className="truncate">{ind.label}</span>
-                      </div>
-                      {onToggleIndicator && (
-                        <button
-                          type="button"
-                          title={`Hide ${ind.label}`}
-                          onClick={() => onToggleIndicator(ind.id)}
-                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0"
-                        >
-                          <Eye className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {groupedTree.length === 0 ? (
           <div className="p-6 text-center text-[11px] text-[var(--text-muted)]">
             No drawing objects on this chart yet. Select any tool from the left toolbar to annotate.
@@ -244,7 +194,7 @@ export function DrawingObjectManager({
                           onSelectDrawing(item.id);
                           onLocateDrawing(item);
                         }}
-                        className={`group px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                           selected ? 'bg-[#2962FF]/12' : 'hover:bg-[var(--bg-panel)]/70'
                         }`}
                       >
@@ -280,13 +230,8 @@ export function DrawingObjectManager({
                                 />
                               </form>
                             ) : (
-                              <div className="text-xs font-medium text-[var(--text-primary)] truncate flex items-center gap-1.5">
-                                <span className="truncate">{item.name}</span>
-                                {(item.labelText ?? item.text)?.trim() && (
-                                  <span className="text-[10px] font-normal text-[#2962FF] truncate max-w-[90px]">
-                                    “{(item.labelText ?? item.text)?.trim()}”
-                                  </span>
-                                )}
+                              <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                                {item.name}
                               </div>
                             )}
                             <div className="text-[10px] text-[var(--text-muted)] capitalize flex flex-wrap items-center gap-1.5">
@@ -333,11 +278,7 @@ export function DrawingObjectManager({
                                 type="button"
                                 title="Bring Forward"
                                 onClick={() => onVisualOrder(item.id, 'forward')}
-                                className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ${
-                                  selected
-                                    ? 'inline-flex'
-                                    : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                                }`}
+                                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                               >
                                 <ArrowUp className="w-3 h-3" />
                               </button>
@@ -345,11 +286,7 @@ export function DrawingObjectManager({
                                 type="button"
                                 title="Send Backward"
                                 onClick={() => onVisualOrder(item.id, 'backward')}
-                                className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ${
-                                  selected
-                                    ? 'inline-flex'
-                                    : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                                }`}
+                                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                               >
                                 <ArrowDown className="w-3 h-3" />
                               </button>
@@ -362,11 +299,7 @@ export function DrawingObjectManager({
                               setEditingId(item.id);
                               setDraftName(item.name);
                             }}
-                            className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ${
-                              selected
-                                ? 'inline-flex'
-                                : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                            }`}
+                            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                           >
                             <Edit3 className="w-3 h-3" />
                           </button>
@@ -374,11 +307,7 @@ export function DrawingObjectManager({
                             type="button"
                             title={item.visible ? 'Hide' : 'Show'}
                             onClick={() => onUpdateDrawing(item.id, { visible: !item.visible })}
-                            className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ${
-                              selected || !item.visible
-                                ? 'inline-flex'
-                                : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                            }`}
+                            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                           >
                             {item.visible ? (
                               <Eye className="w-3 h-3" />
@@ -390,11 +319,7 @@ export function DrawingObjectManager({
                             type="button"
                             title={item.locked ? 'Unlock' : 'Lock'}
                             onClick={() => onUpdateDrawing(item.id, { locked: !item.locked })}
-                            className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ${
-                              selected
-                                ? 'inline-flex'
-                                : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                            }`}
+                            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                           >
                             {item.locked ? (
                               <Lock className="w-3 h-3 text-[#F0B90B]" />
@@ -406,11 +331,7 @@ export function DrawingObjectManager({
                             type="button"
                             title="Delete"
                             onClick={() => onDeleteDrawing(item.id)}
-                            className={`p-1 rounded text-[var(--text-muted)] hover:text-[#F23645] cursor-pointer ${
-                              selected
-                                ? 'inline-flex'
-                                : 'hidden group-hover:inline-flex group-focus-within:inline-flex'
-                            }`}
+                            className="p-1 rounded text-[var(--text-muted)] hover:text-[#F23645] cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>

@@ -1,63 +1,30 @@
 import React, { useMemo, useState } from 'react';
-import { CandlestickChart, Newspaper, Search, X, Zap } from 'lucide-react';
+import { CandlestickChart, Newspaper, Search } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { MarketCategory } from '../../types/market';
-import {
-  extractSymbolMatchKeys,
-  findMatchedKeysForArticle,
-  parseNewsTimestampMs,
-} from '../../utils/newsSymbolMatcher';
 import { EmptyState, Input, Panel, SegmentedTabs } from '../ui/DesignSystem';
 
 type NewsCat = 'All' | Exclude<MarketCategory, 'All'>;
 
 export function NewsScreen() {
-  const {
-    news,
-    newsStatus,
-    newsFilterSymbol,
-    setNewsFilterSymbol,
-    openChart,
-    instruments,
-  } = usePlatform();
+  const { news, openChart, instruments } = usePlatform();
   const [category, setCategory] = useState<NewsCat>('All');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(news[0]?.id ?? '');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  const filterInstrument = useMemo(
-    () => (newsFilterSymbol ? instruments.find((i) => i.symbol === newsFilterSymbol) : undefined),
-    [newsFilterSymbol, instruments]
-  );
-
-  const filterKeys = useMemo(
-    () => (newsFilterSymbol ? extractSymbolMatchKeys(newsFilterSymbol, filterInstrument) : []),
-    [newsFilterSymbol, filterInstrument]
-  );
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return news
-      .filter((item) => {
-        if (newsFilterSymbol) {
-          const matched = findMatchedKeysForArticle(
-            newsFilterSymbol,
-            filterKeys,
-            item,
-            filterInstrument
-          );
-          if (matched.length === 0) return false;
-        }
-        if (category !== 'All' && item.category !== category) return false;
-        if (!q) return true;
-        return (
-          item.title.toLowerCase().includes(q) ||
-          item.summary.toLowerCase().includes(q) ||
-          item.relatedSymbols.some((s) => s.toLowerCase().includes(q))
-        );
-      })
-      .sort((a, b) => parseNewsTimestampMs(b.publishedAt) - parseNewsTimestampMs(a.publishedAt));
-  }, [news, newsFilterSymbol, filterKeys, filterInstrument, category, query]);
+    return news.filter((item) => {
+      if (category !== 'All' && item.category !== category) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.relatedSymbols.some((s) => s.toLowerCase().includes(q))
+      );
+    });
+  }, [news, category, query]);
 
   const activeArticle =
     filtered.find((a) => a.id === selectedId) ?? filtered[0] ?? null;
@@ -70,33 +37,11 @@ export function NewsScreen() {
             Market News & Research Wire
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            {newsStatus?.attribution || 'Real-time macro dispatches, central bank commentary, and equity sector intelligence'}
-            {newsStatus && (
-              <span className="ml-2 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)]">
-                {newsStatus.provider.toUpperCase()} · {newsStatus.state}
-              </span>
-            )}
+            Real-time macro dispatches, central bank commentary, and equity sector intelligence
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {newsFilterSymbol && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#A855F7]/15 border border-[#A855F7]/40 text-xs text-[#D8B4FE]">
-              <Zap className="w-3 h-3 text-[#A855F7]" />
-              <span className="font-mono font-semibold">{newsFilterSymbol}</span>
-              <span className="text-[10px] opacity-80">
-                ({filterKeys.slice(0, 3).join(', ')})
-              </span>
-              <button
-                type="button"
-                aria-label="Clear symbol news filter"
-                onClick={() => setNewsFilterSymbol(null)}
-                className="ml-0.5 p-0.5 rounded hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
           <div className="relative w-60">
             <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5" />
             <Input
@@ -221,21 +166,6 @@ export function NewsScreen() {
                   {activeArticle.content.map((para, i) => (
                     <p key={i}>{para}</p>
                   ))}
-                  {activeArticle.url && (
-                    <a
-                      href={activeArticle.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block text-xs font-medium text-[#2962FF] hover:underline"
-                    >
-                      Source: {activeArticle.source} via Finnhub ↗
-                    </a>
-                  )}
-                  {newsStatus?.disclaimer && (
-                    <p className="text-[11px] text-[var(--text-muted)] pt-1">
-                      {newsStatus.disclaimer}
-                    </p>
-                  )}
                 </div>
 
                 <div className="pt-4 border-t border-[var(--border-subtle)]">
