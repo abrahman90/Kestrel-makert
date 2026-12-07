@@ -1,0 +1,20 @@
+{$API_DOMAIN} {
+    encode zstd gzip
+
+    # Live market & alert WebSocket stream
+    handle /ws/* {
+        reverse_proxy app:8080 {
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+            flush_interval -1
+        }
+    }
+
+    # REST API endpoints
+    handle {
+        reverse_proxy app:8080 {
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+}

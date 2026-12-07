@@ -15,7 +15,7 @@ WORKDIR /app
 RUN addgroup -S kestrel && adduser -S kestrel -G kestrel
 
 COPY --from=builder /build/target/kestrel-backend-*.jar /app/app.jar
-RUN chown -R kestrel:kestrel /app
+RUN mkdir -p /var/lib/kestrel/avatars && chown -R kestrel:kestrel /app /var/lib/kestrel
 
 USER kestrel
 

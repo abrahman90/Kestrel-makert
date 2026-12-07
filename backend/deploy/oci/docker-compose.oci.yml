@@ -1,0 +1,174 @@
+# =============================================================================
+# Kestrel Trading Platform - Oracle Cloud Always Free (OCI ARM64) Stack
+# =============================================================================
+# Full production stack (TimescaleDB + Redis + Kafka + Spring Boot + Caddy TLS)
+# Usage (from backend/deploy/oci):
+#   bash setup-oci.sh
+#   docker compose -f docker-compose.oci.yml --env-file .env.oci up -d --build
+# =============================================================================
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:2.20.2-pg16
+    container_name: kestrel-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-kestrel}
+      POSTGRES_USER: ${DB_USERNAME:-kestrel}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.oci}
+    volumes:
+      - kestrel_oci_pgdata:/var/lib/postgresql/data
+    networks:
+      - kestrel_net
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-kestrel} -d ${DB_NAME:-kestrel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7.4.12-alpine
+    container_name: kestrel-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.oci}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+    volumes:
+      - kestrel_oci_redisdata:/data
+    networks:
+      - kestrel_net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: kestrel-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kestrel_oci_kafkadata:/var/lib/kafka/data
+    networks:
+      - kestrel_net
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: kestrel-backend
+    restart: unless-stopped
+    env_file:
+      - .env.oci
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      # Management/Actuator stays localhost-only on the VM (never public)
+      - "127.0.0.1:8081:8081"
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_PORT: 8080
+      MANAGEMENT_PORT: 8081
+      MANAGEMENT_ADDRESS: 0.0.0.0
+      DB_HOST: timescaledb
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TRUSTED_PROXIES: 127.0.0.1,::1,172.28.0.10
+      AVATAR_STORAGE_PATH: /var/lib/kestrel/avatars
+      SWAGGER_ENABLED: "false"
+      DB_POOL_MAX_SIZE: "20"
+      DB_POOL_MIN_IDLE: "5"
+    volumes:
+      - kestrel_oci_avatars:/var/lib/kestrel/avatars
+    networks:
+      - kestrel_net
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 45s
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: kestrel-caddy
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN in .env.oci (e.g. 129-151-10-20.sslip.io)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - kestrel_oci_caddy_data:/data
+      - kestrel_oci_caddy_config:/config
+    networks:
+      kestrel_net:
+        ipv4_address: 172.28.0.10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  kestrel_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  kestrel_oci_pgdata:
+  kestrel_oci_redisdata:
+  kestrel_oci_kafkadata:
+  kestrel_oci_avatars:
+  kestrel_oci_caddy_data:
+  kestrel_oci_caddy_config:
