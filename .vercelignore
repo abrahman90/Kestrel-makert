@@ -1,9 +1,0 @@
-backend/
-.git/
-.github/
-.idea/
-node_modules/
-dist/
-.env
-.env.*
-!.env.example

@@ -1,89 +1,22 @@
-import React, { useEffect, useState } from 'react';
-import { Bell, Camera, Check, Link2, Mail, ShieldCheck, Trash2, Unlink, Volume2 } from 'lucide-react';
-import { AuthUserDto, kestrelApi, KestrelApiError } from '../../api/kestrelApi';
+import React, { useState } from 'react';
+import { Check, Link2, ShieldCheck, Unlink } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { Timeframe, UserSettingsState } from '../../types/market';
-import {
-  DesktopNotificationPermissionState,
-  getDesktopNotificationPermission,
-  requestDesktopNotificationPermission,
-} from '../../utils/desktopNotification';
-import { AvatarCropModal } from '../settings/AvatarCropModal';
 import { Button, Input, Panel, SegmentedTabs, Select } from '../ui/DesignSystem';
-import { UserAvatar } from '../ui/UserAvatar';
 
 type SettingsTab = 'profile' | 'preferences' | 'security' | 'notifications' | 'connections';
 
 export function SettingsScreen() {
-  const {
-    authUser,
-    updateAuthUser,
-    theme,
-    setTheme,
-    settings,
-    updateSettings,
-    toggleConnectedAccount,
-    pushToast,
-    audioUnlockState,
-    unlockAlertAudio,
-    testAlertSound,
-  } = usePlatform();
+  const { theme, setTheme, settings, updateSettings, toggleConnectedAccount } = usePlatform();
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [fullName, setFullName] = useState(settings.fullName);
   const [email, setEmail] = useState(settings.email);
   const [roleTitle, setRoleTitle] = useState(settings.roleTitle);
-  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
-  const [removingAvatar, setRemovingAvatar] = useState(false);
-  const [sendingTestEmail, setSendingTestEmail] = useState(false);
-  const [desktopPerm, setDesktopPerm] = useState<DesktopNotificationPermissionState>(() =>
-    getDesktopNotificationPermission()
-  );
-
-  useEffect(() => {
-    setFullName(settings.fullName);
-    setEmail(settings.email);
-    setRoleTitle(settings.roleTitle);
-  }, [settings.fullName, settings.email, settings.roleTitle]);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     updateSettings({ fullName, email, roleTitle });
-  };
-
-  const handleAvatarUploaded = (updatedUser: AuthUserDto) => {
-    updateAuthUser({
-      avatarUrl: updatedUser.avatarUrl,
-      avatarVersion: updatedUser.avatarVersion,
-    });
-    pushToast({
-      title: 'Profile photo updated',
-      description: 'Your new avatar is active across the workspace.',
-      variant: 'success',
-    });
-  };
-
-  const handleRemoveAvatar = async () => {
-    setRemovingAvatar(true);
-    try {
-      await kestrelApi.deleteMyAvatar();
-      updateAuthUser({
-        avatarUrl: null,
-        avatarVersion: (authUser?.avatarVersion ?? 0) + 1,
-      });
-      pushToast({
-        title: 'Profile photo removed',
-        description: 'Reverted to your initials avatar.',
-        variant: 'info',
-      });
-    } catch (err) {
-      pushToast({
-        title: 'Could not remove photo',
-        description: err instanceof KestrelApiError ? err.message : 'Please try again.',
-        variant: 'error',
-      });
-    } finally {
-      setRemovingAvatar(false);
-    }
   };
 
   return (
@@ -114,60 +47,26 @@ export function SettingsScreen() {
       {/* Personal Information */}
       {activeTab === 'profile' && (
         <Panel className="p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
-            <div className="flex items-center gap-4">
-              <UserAvatar
-                userId={authUser?.id}
-                fullName={settings.fullName || authUser?.fullName}
-                email={settings.email || authUser?.email}
-                avatarUrl={authUser?.avatarUrl}
-                avatarVersion={authUser?.avatarVersion}
-                size="lg"
+          <div className="flex items-center gap-4 pb-4 border-b border-[var(--border-subtle)]">
+            {!avatarFailed ? (
+              <img
+                src="/src/assets/images/avatar_analyst_user_1795600914271.jpg"
+                alt={settings.fullName}
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
+                className="w-14 h-14 rounded-md object-cover border border-[var(--border-subtle)]"
               />
-              <div>
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {settings.fullName || authUser?.fullName}
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  {settings.roleTitle || authUser?.roleTitle}
-                </p>
-                <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
-                  {settings.email || authUser?.email}
-                </p>
+            ) : (
+              <div className="w-14 h-14 rounded-md bg-[#2962FF]/20 text-[#2962FF] font-bold flex items-center justify-center">
+                SD
               </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setAvatarModalOpen(true)}
-              >
-                <Camera className="w-3.5 h-3.5" />
-                Change photo
-              </Button>
-              {authUser?.avatarUrl && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={removingAvatar}
-                  onClick={() => void handleRemoveAvatar()}
-                  className="text-[#F23645] hover:bg-[#F23645]/10"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {removingAvatar ? 'Removing…' : 'Remove photo'}
-                </Button>
-              )}
+            )}
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">{settings.fullName}</h2>
+              <p className="text-xs text-[var(--text-secondary)]">{settings.roleTitle}</p>
+              <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">{settings.email}</p>
             </div>
           </div>
-
-          <AvatarCropModal
-            open={avatarModalOpen}
-            onClose={() => setAvatarModalOpen(false)}
-            onUploaded={handleAvatarUploaded}
-          />
 
           <form onSubmit={handleSaveProfile} className="space-y-4 max-w-xl">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -394,38 +293,10 @@ export function SettingsScreen() {
 
       {/* Notification Settings */}
       {activeTab === 'notifications' && (
-        <Panel className="p-5 space-y-3.5 max-w-2xl">
+        <Panel className="p-5 space-y-3 max-w-2xl">
           <h3 className="text-xs font-semibold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-2">
-            Alert &amp; Macro Event Delivery
+            Alert & Macro Event Delivery
           </h3>
-
-          {/* Autoplay Unlock Banner when alert sound is enabled but browser audio is still locked */}
-          {settings.notifySound && audioUnlockState === 'locked' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded border border-[#F0B90B]/35 bg-[#F0B90B]/10 text-xs">
-              <div className="flex items-center gap-2 text-[var(--text-primary)]">
-                <Volume2 className="w-4 h-4 text-[#F0B90B] shrink-0" />
-                <span>Browser audio is locked until interacted with. Click to enable alert sounds.</span>
-              </div>
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                onClick={async () => {
-                  const ok = await unlockAlertAudio();
-                  if (ok) {
-                    pushToast({
-                      title: 'Alert sound enabled',
-                      description: 'Audio chimes are unlocked for this session.',
-                      variant: 'success',
-                    });
-                  }
-                }}
-              >
-                Enable alert sound
-              </Button>
-            </div>
-          )}
-
           {[
             {
               key: 'notifyInApp' as const,
@@ -445,7 +316,7 @@ export function SettingsScreen() {
             {
               key: 'notifySound' as const,
               title: 'Audio Chime on Trigger',
-              desc: 'Play alert chime when an active price level crosses (any page)',
+              desc: 'Play subtle chime when an active price level crosses',
             },
           ].map((item) => (
             <label
@@ -464,148 +335,6 @@ export function SettingsScreen() {
               />
             </label>
           ))}
-
-          {/* Sound Volume & Test Sound */}
-          <div className="p-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-medium text-[var(--text-primary)]">Alert Sound Volume</div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  Saved per user ({settings.notifySoundVolume ?? 70}%)
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={async () => {
-                    const played = await testAlertSound(settings.notifySoundVolume ?? 70);
-                    pushToast({
-                      title: played ? 'Test sound played' : 'Audio unavailable',
-                      description: played
-                        ? `Played alert chime at ${settings.notifySoundVolume ?? 70}% volume.`
-                        : 'Browser blocked WebAudio or volume is 0%.',
-                      variant: played ? 'success' : 'warning',
-                    });
-                  }}
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  Test Sound
-                </Button>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                aria-label="Alert sound volume"
-                min={0}
-                max={100}
-                step={5}
-                disabled={!settings.notifySound}
-                value={settings.notifySoundVolume ?? 70}
-                onChange={(e) => updateSettings({ notifySoundVolume: Number(e.target.value) })}
-                className="flex-1 accent-[#2962FF] cursor-pointer disabled:opacity-40"
-              />
-              <span className="w-10 text-right font-mono text-xs text-[var(--text-primary)] tabular-nums">
-                {settings.notifySoundVolume ?? 70}%
-              </span>
-            </div>
-          </div>
-
-          {/* Desktop Notifications (Hidden Tab) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-            <div>
-              <div className="text-xs font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                <Bell className="w-3.5 h-3.5 text-[#2962FF]" />
-                Desktop Notifications (when tab is hidden)
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Status:{' '}
-                <span className="font-mono font-semibold text-[var(--text-primary)]">
-                  {desktopPerm}
-                </span>{' '}
-                · Clicking a desktop notification focuses Kestrel and opens the chart.
-              </div>
-            </div>
-            {desktopPerm === 'default' && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={async () => {
-                  const perm = await requestDesktopNotificationPermission();
-                  setDesktopPerm(perm);
-                  pushToast({
-                    title:
-                      perm === 'granted'
-                        ? 'Desktop notifications enabled'
-                        : 'Desktop notifications not enabled',
-                    description:
-                      perm === 'granted'
-                        ? 'Alerts will also notify you when this tab is hidden.'
-                        : 'You can change notification permissions anytime in browser settings.',
-                    variant: perm === 'granted' ? 'success' : 'info',
-                  });
-                }}
-              >
-                Enable Desktop Notifications
-              </Button>
-            )}
-          </div>
-
-          {/* Send Test Email (Rate-limited 3/hr/user) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-            <div>
-              <div className="text-xs font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-[#089981]" />
-                Verify Alert Email Delivery
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Send a test alert email to <span className="font-mono">{settings.email}</span>{' '}
-                (up to 3 per hour).
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              disabled={sendingTestEmail}
-              onClick={async () => {
-                setSendingTestEmail(true);
-                try {
-                  const res = await kestrelApi.sendTestAlertEmail();
-                  pushToast({
-                    title:
-                      res.status === 'SENT'
-                        ? 'Test email sent'
-                        : res.status === 'SKIPPED'
-                        ? 'Email delivery disabled on server'
-                        : 'Test email failed',
-                    description: res.message,
-                    variant:
-                      res.status === 'SENT'
-                        ? 'success'
-                        : res.status === 'SKIPPED'
-                        ? 'warning'
-                        : 'error',
-                  });
-                } catch (err) {
-                  pushToast({
-                    title: 'Test email could not be sent',
-                    description:
-                      err instanceof KestrelApiError ? err.message : 'Unable to reach mail service',
-                    variant: 'error',
-                  });
-                } finally {
-                  setSendingTestEmail(false);
-                }
-              }}
-            >
-              <Mail className="w-3.5 h-3.5" />
-              {sendingTestEmail ? 'Sending…' : 'Send Test Email'}
-            </Button>
-          </div>
         </Panel>
       )}
 
