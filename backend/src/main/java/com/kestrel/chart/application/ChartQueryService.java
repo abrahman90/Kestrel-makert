@@ -186,8 +186,12 @@ public class ChartQueryService {
             }
         }
 
-        // Never serve cached data as live if the live quote feed is not genuinely fresh
-        boolean hasFreshLiveQuote = marketDataQueryService.hasFreshLiveQuote(symbol, timeframe);
+        // Single Redis lookup for both quote freshness and age (falls back cleanly for mocked unit tests)
+        MarketDataQueryService.QuoteFreshness qf =
+                marketDataQueryService.resolveQuoteFreshness(symbol, timeframe, candles);
+        boolean hasFreshLiveQuote = qf != null
+                ? qf.hasFreshLiveQuote()
+                : marketDataQueryService.hasFreshLiveQuote(symbol, timeframe);
         if (cacheHit && !hasFreshLiveQuote && !"simulated".equalsIgnoreCase(defaultSource)) {
             stale = true;
             resolvedSource = "cached";
@@ -210,7 +214,9 @@ public class ChartQueryService {
             candleSeriesCache.putLatest(symbol, timeframe, candles, resolvedSource, effectiveLimit);
         }
 
-        Long ageSeconds = marketDataQueryService.computeQuoteAgeSeconds(symbol, candles);
+        Long ageSeconds = qf != null
+                ? qf.quoteAgeSeconds()
+                : marketDataQueryService.computeQuoteAgeSeconds(symbol, candles);
         return new CandleSeriesResult(
                 candles,
                 stale,

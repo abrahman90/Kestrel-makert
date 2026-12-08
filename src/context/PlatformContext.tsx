@@ -1411,6 +1411,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     kestrelApi.markAllNotificationsRead().catch(() => {});
   }, []);
 
+  // Record strictly PlatformProvider's own React commits (never double-counting child chart commits)
+  useEffect(() => {
+    chartTelemetry.onPlatformProfilerRender();
+  });
+
   const value = useMemo<PlatformContextValue>(
     () => ({
       authReady,

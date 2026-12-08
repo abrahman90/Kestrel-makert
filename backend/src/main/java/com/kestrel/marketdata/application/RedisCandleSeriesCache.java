@@ -218,9 +218,9 @@ public class RedisCandleSeriesCache {
 
     public static Duration ttlFor(Timeframe timeframe) {
         return switch (timeframe) {
-            case M1 -> Duration.ofSeconds(60);
-            case M5 -> Duration.ofMinutes(3);
-            case M15, M30 -> Duration.ofMinutes(5);
+            case M1 -> Duration.ofMinutes(5);
+            case M5 -> Duration.ofMinutes(5);
+            case M15, M30 -> Duration.ofMinutes(10);
             case H1, H4 -> Duration.ofMinutes(15);
             case D1, W1, MO1 -> Duration.ofHours(1);
         };

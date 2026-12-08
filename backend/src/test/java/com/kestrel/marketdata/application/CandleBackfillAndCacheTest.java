@@ -132,7 +132,7 @@ class CandleBackfillAndCacheTest {
         assertThat(cached.candles()).hasSize(3);
         assertThat(cached.candles().get(2).time()).isEqualTo(1_764_900_120L);
         assertThat(cached.candles().get(2).close()).isEqualTo(102.6);
-        verify(valueOps, times(2)).set(eq("candles:latest:BTC/USD:1m"), anyString(), eq(Duration.ofSeconds(60)));
+        verify(valueOps, times(2)).set(eq("candles:latest:BTC/USD:1m"), anyString(), eq(Duration.ofMinutes(5)));
     }
 
     @Test

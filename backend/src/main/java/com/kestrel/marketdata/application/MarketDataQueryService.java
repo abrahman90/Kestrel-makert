@@ -24,11 +24,13 @@ import com.kestrel.marketdata.domain.SymbolRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,13 +60,21 @@ public class MarketDataQueryService {
     private final MarketDataProviderHealthRegistry providerHealthRegistry;
     private final RedisResilienceGuard redisResilienceGuard;
     private final OhlcAggregator ohlcAggregator;
+    private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
 
     private final ConcurrentMap<Long, CachedStats> statsCache = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CachedSymbolId> symbolIdCache = new ConcurrentHashMap<>();
     private volatile java.util.Set<String> knownSymbolsCache = java.util.Set.of();
     private volatile long knownSymbolsCacheExpiresAtMs = 0L;
     private final java.util.concurrent.atomic.AtomicLong statsCacheHits = new java.util.concurrent.atomic.AtomicLong(0);
     private final java.util.concurrent.atomic.AtomicLong statsCacheMisses = new java.util.concurrent.atomic.AtomicLong(0);
+
+    private record CachedSymbolId(long symbolId, long expiresAtMillis) {
+    }
+
+    public record QuoteFreshness(boolean hasFreshLiveQuote, Long quoteAgeSeconds) {
+    }
 
     private record CachedStats(SymbolStats stats, long expiresAtMillis) {
     }
@@ -95,7 +105,8 @@ public class MarketDataQueryService {
             ObjectProvider<RedisResilienceGuard> redisResilienceGuardProvider,
             ObjectProvider<MarketDataProviderHealthRegistry> providerHealthRegistryProvider,
             ObjectProvider<OhlcAggregator> ohlcAggregatorProvider,
-            ObjectProvider<BiquoteClient> biquoteClientProvider) {
+            ObjectProvider<BiquoteClient> biquoteClientProvider,
+            ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
         this(
                 symbolRepository,
                 candleReadRepository,
@@ -107,6 +118,7 @@ public class MarketDataQueryService {
                 redisResilienceGuardProvider != null ? redisResilienceGuardProvider.getIfAvailable() : null,
                 providerHealthRegistryProvider != null ? providerHealthRegistryProvider.getIfAvailable() : null,
                 ohlcAggregatorProvider != null ? ohlcAggregatorProvider.getIfAvailable() : null,
+                jdbcTemplateProvider != null ? jdbcTemplateProvider.getIfAvailable() : null,
                 Clock.systemUTC()
         );
     }
@@ -174,6 +186,24 @@ public class MarketDataQueryService {
             MarketDataProviderHealthRegistry providerHealthRegistry,
             OhlcAggregator ohlcAggregator,
             Clock clock) {
+        this(symbolRepository, candleReadRepository, redisQuoteStore, properties, symbolRegistry,
+                twelveDataClient, biquoteClient, redisResilienceGuard, providerHealthRegistry,
+                ohlcAggregator, null, clock);
+    }
+
+    public MarketDataQueryService(
+            SymbolRepository symbolRepository,
+            CandleReadRepository candleReadRepository,
+            RedisQuoteStore redisQuoteStore,
+            KestrelProperties properties,
+            TwelveDataSymbolRegistry symbolRegistry,
+            TwelveDataClient twelveDataClient,
+            BiquoteClient biquoteClient,
+            RedisResilienceGuard redisResilienceGuard,
+            MarketDataProviderHealthRegistry providerHealthRegistry,
+            OhlcAggregator ohlcAggregator,
+            JdbcTemplate jdbcTemplate,
+            Clock clock) {
         this.symbolRepository = symbolRepository;
         this.candleReadRepository = candleReadRepository;
         this.redisQuoteStore = redisQuoteStore;
@@ -187,6 +217,7 @@ public class MarketDataQueryService {
                 : (twelveDataClient != null ? twelveDataClient.getHealthRegistry()
                         : (biquoteClient != null ? biquoteClient.getHealthRegistry() : null));
         this.ohlcAggregator = ohlcAggregator;
+        this.jdbcTemplate = jdbcTemplate;
         this.clock = clock;
     }
 
@@ -322,6 +353,155 @@ public class MarketDataQueryService {
         depthCutoffCache.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
+    private long resolveSymbolIdFast(String rawSymbol) {
+        String normalized = rawSymbol.trim().toUpperCase(Locale.ROOT);
+        long nowMs = clock.millis();
+        CachedSymbolId cached = symbolIdCache.get(normalized);
+        if (cached != null && nowMs < cached.expiresAtMillis()) {
+            return cached.symbolId();
+        }
+        SymbolEntity symbol = symbolRepository.findBySymbol(normalized)
+                .orElseThrow(() -> KestrelException.notFound("SYMBOL_NOT_FOUND", "Unknown symbol: " + rawSymbol));
+        symbolIdCache.put(normalized, new CachedSymbolId(symbol.getId(), nowMs + 300_000L));
+        return symbol.getId();
+    }
+
+    private List<CandleView> queryCandlesJdbcFast(
+            long symbolId,
+            Timeframe timeframe,
+            Instant from,
+            Instant to,
+            Instant before,
+            int limit) {
+        String tfCode = timeframe.getCode();
+        List<CandleView> rows;
+        if (before != null) {
+            if (from != null) {
+                rows = jdbcTemplate.query(
+                        """
+                        SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                               open::double precision AS o,
+                               high::double precision AS h,
+                               low::double precision AS l,
+                               close::double precision AS c,
+                               volume::double precision AS v
+                        FROM candles
+                        WHERE symbol_id = ? AND timeframe = ? AND open_time >= ? AND open_time < ?
+                        ORDER BY open_time DESC
+                        LIMIT ?
+                        """,
+                        MarketDataQueryService::mapJdbcCandleRow,
+                        symbolId, tfCode, Timestamp.from(from), Timestamp.from(before), limit);
+            } else {
+                rows = jdbcTemplate.query(
+                        """
+                        SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                               open::double precision AS o,
+                               high::double precision AS h,
+                               low::double precision AS l,
+                               close::double precision AS c,
+                               volume::double precision AS v
+                        FROM candles
+                        WHERE symbol_id = ? AND timeframe = ? AND open_time < ?
+                        ORDER BY open_time DESC
+                        LIMIT ?
+                        """,
+                        MarketDataQueryService::mapJdbcCandleRow,
+                        symbolId, tfCode, Timestamp.from(before), limit);
+            }
+            Collections.reverse(rows);
+            return rows;
+        }
+        if (from == null && to == null) {
+            rows = jdbcTemplate.query(
+                    """
+                    SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                           open::double precision AS o,
+                           high::double precision AS h,
+                           low::double precision AS l,
+                           close::double precision AS c,
+                           volume::double precision AS v
+                    FROM candles
+                    WHERE symbol_id = ? AND timeframe = ?
+                    ORDER BY open_time DESC
+                    LIMIT ?
+                    """,
+                    MarketDataQueryService::mapJdbcCandleRow,
+                    symbolId, tfCode, limit);
+            Collections.reverse(rows);
+            return rows;
+        }
+        Instant lower = from != null ? from : Instant.EPOCH;
+        Instant upper = to != null ? to : Instant.parse("9999-12-31T23:59:59Z");
+        if (to != null) {
+            rows = jdbcTemplate.query(
+                    """
+                    SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                           open::double precision AS o,
+                           high::double precision AS h,
+                           low::double precision AS l,
+                           close::double precision AS c,
+                           volume::double precision AS v
+                    FROM candles
+                    WHERE symbol_id = ? AND timeframe = ? AND open_time >= ? AND open_time <= ?
+                    ORDER BY open_time DESC
+                    LIMIT ?
+                    """,
+                    MarketDataQueryService::mapJdbcCandleRow,
+                    symbolId, tfCode, Timestamp.from(lower), Timestamp.from(upper), limit);
+            Collections.reverse(rows);
+            return rows;
+        }
+        return jdbcTemplate.query(
+                """
+                SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                       open::double precision AS o,
+                       high::double precision AS h,
+                       low::double precision AS l,
+                       close::double precision AS c,
+                       volume::double precision AS v
+                FROM candles
+                WHERE symbol_id = ? AND timeframe = ? AND open_time >= ? AND open_time <= ?
+                ORDER BY open_time ASC
+                LIMIT ?
+                """,
+                MarketDataQueryService::mapJdbcCandleRow,
+                symbolId, tfCode, Timestamp.from(lower), Timestamp.from(upper), limit);
+    }
+
+    private static CandleView mapJdbcCandleRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new CandleView(
+                rs.getLong("t"),
+                rs.getDouble("o"),
+                rs.getDouble("h"),
+                rs.getDouble("l"),
+                rs.getDouble("c"),
+                rs.getDouble("v")
+        );
+    }
+
+    /**
+     * Single Redis lookup returning both live-quote freshness and quote age seconds (halves Redis
+     * RTT overhead on GET /api/v1/candles compared to separate hasFreshLiveQuote + computeQuoteAgeSeconds calls).
+     */
+    public QuoteFreshness resolveQuoteFreshness(String rawSymbol, Timeframe timeframe, List<CandleView> candles) {
+        Instant now = clock.instant();
+        if (rawSymbol != null && !rawSymbol.isBlank()) {
+            String normalized = rawSymbol.trim().toUpperCase(Locale.ROOT);
+            Optional<RedisQuoteStore.QuoteRecord> live = redisQuoteStore.getQuote(normalized);
+            if (live.isPresent() && live.get().timestamp() != null) {
+                long ageSeconds = Math.max(0L, Duration.between(live.get().timestamp(), now).getSeconds());
+                long freshWindow = timeframe != null ? Math.max(180L, timeframe.getDurationSeconds() * 2L) : 180L;
+                return new QuoteFreshness(ageSeconds <= freshWindow, ageSeconds);
+            }
+        }
+        if (candles != null && !candles.isEmpty()) {
+            long latestEpoch = candles.get(candles.size() - 1).time();
+            return new QuoteFreshness(false, Math.max(0L, now.getEpochSecond() - latestEpoch));
+        }
+        return new QuoteFreshness(false, null);
+    }
+
     @Transactional(readOnly = true)
     public BoundedCandleQueryResult getCandlesWithinPlanLimit(
             String rawSymbol,
@@ -352,11 +532,8 @@ public class MarketDataQueryService {
             return new BoundedCandleQueryResult(latest, limitExceededPlan, safePlanCap, null);
         }
 
-        String normalized = rawSymbol.trim().toUpperCase(Locale.ROOT);
-        SymbolEntity symbol = symbolRepository.findBySymbol(normalized)
-                .orElseThrow(() -> KestrelException.notFound("SYMBOL_NOT_FOUND", "Unknown symbol: " + rawSymbol));
-
-        Instant cutoff = resolveDepthCutoffCached(symbol.getId(), timeframe, safePlanCap);
+        long symbolId = resolveSymbolIdFast(rawSymbol);
+        Instant cutoff = resolveDepthCutoffCached(symbolId, timeframe, safePlanCap);
         boolean limitReached = limitExceededPlan;
 
         if (cutoff != null) {
@@ -376,28 +553,32 @@ public class MarketDataQueryService {
                 limitReached = true;
             }
 
-            List<CandleEntity> entities;
-            if (before != null) {
-                List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeBeforeDescending(
-                        symbol.getId(), timeframe, effectiveFrom, before, PageRequest.of(0, effectiveLimit)));
-                Collections.reverse(desc);
-                entities = desc;
-                if (entities.isEmpty()
-                        || !entities.get(0).getId().getOpenTime().isAfter(cutoff)
-                        || (from == null && entities.size() < effectiveLimit)) {
-                    limitReached = true;
-                }
-            } else if (to != null) {
-                List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeDescendingBounded(
-                        symbol.getId(), timeframe, effectiveFrom, to, PageRequest.of(0, effectiveLimit)));
-                Collections.reverse(desc);
-                entities = desc;
+            List<CandleView> views;
+            if (jdbcTemplate != null) {
+                views = queryCandlesJdbcFast(symbolId, timeframe, effectiveFrom, to, before, effectiveLimit);
             } else {
-                entities = candleReadRepository.findRangeAscending(
-                        symbol.getId(), timeframe, effectiveFrom, null, PageRequest.of(0, effectiveLimit));
+                List<CandleEntity> entities;
+                if (before != null) {
+                    List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeBeforeDescending(
+                            symbolId, timeframe, effectiveFrom, before, PageRequest.of(0, effectiveLimit)));
+                    Collections.reverse(desc);
+                    entities = desc;
+                } else if (to != null) {
+                    List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeDescendingBounded(
+                            symbolId, timeframe, effectiveFrom, to, PageRequest.of(0, effectiveLimit)));
+                    Collections.reverse(desc);
+                    entities = desc;
+                } else {
+                    entities = candleReadRepository.findRangeAscending(
+                            symbolId, timeframe, effectiveFrom, null, PageRequest.of(0, effectiveLimit));
+                }
+                views = toCandleViews(entities);
             }
-
-            List<CandleView> views = toCandleViews(entities);
+            if (before != null && (views.isEmpty()
+                    || views.get(0).time() <= cutoff.getEpochSecond()
+                    || (from == null && views.size() < effectiveLimit))) {
+                limitReached = true;
+            }
             return new BoundedCandleQueryResult(views, limitReached, safePlanCap, cutoff);
         }
 
@@ -461,38 +642,31 @@ public class MarketDataQueryService {
                     "INVALID_LIMIT", "limit must be between 1 and " + MAX_CANDLE_LIMIT);
         }
 
-        String normalized = rawSymbol.trim().toUpperCase(Locale.ROOT);
-        SymbolEntity symbol = symbolRepository.findBySymbol(normalized)
-                .orElseThrow(() -> KestrelException.notFound("SYMBOL_NOT_FOUND", "Unknown symbol: " + rawSymbol));
+        long symbolId = resolveSymbolIdFast(rawSymbol);
+        if (jdbcTemplate != null) {
+            return queryCandlesJdbcFast(symbolId, timeframe, from, to, before, limit);
+        }
 
         List<CandleEntity> entities;
         if (before != null) {
             List<CandleEntity> desc = from != null
                     ? new ArrayList<>(candleReadRepository.findRangeBeforeDescending(
-                            symbol.getId(), timeframe, from, before, PageRequest.of(0, limit)))
+                            symbolId, timeframe, from, before, PageRequest.of(0, limit)))
                     : new ArrayList<>(candleReadRepository.findLatestBeforeDescending(
-                            symbol.getId(), timeframe, before, PageRequest.of(0, limit)));
+                            symbolId, timeframe, before, PageRequest.of(0, limit)));
             Collections.reverse(desc);
             entities = desc;
         } else if (from == null && to == null) {
             List<CandleEntity> desc = new ArrayList<>(
-                    candleReadRepository.findLatestDescending(symbol.getId(), timeframe, PageRequest.of(0, limit)));
+                    candleReadRepository.findLatestDescending(symbolId, timeframe, PageRequest.of(0, limit)));
             Collections.reverse(desc);
             entities = desc;
         } else {
             entities = candleReadRepository.findRangeAscending(
-                    symbol.getId(), timeframe, from, to, PageRequest.of(0, limit));
+                    symbolId, timeframe, from, to, PageRequest.of(0, limit));
         }
 
-        return entities.stream()
-                .map(c -> new CandleView(
-                        c.getId().getOpenTime().getEpochSecond(),
-                        c.getOpen().doubleValue(),
-                        c.getHigh().doubleValue(),
-                        c.getLow().doubleValue(),
-                        c.getClose().doubleValue(),
-                        c.getVolume().doubleValue()))
-                .toList();
+        return toCandleViews(entities);
     }
 
     public boolean hasFreshLiveQuote(String rawSymbol, Timeframe timeframe) {

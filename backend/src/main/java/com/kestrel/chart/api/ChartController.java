@@ -110,6 +110,7 @@ public class ChartController {
         }
 
         ResponseEntity.BodyBuilder response = ResponseEntity.ok()
+                .header("Timing-Allow-Origin", "*")
                 .header("X-Kestrel-Data-Stale", Boolean.toString(result.stale()))
                 .header("X-Kestrel-Cache", result.cacheHit() ? "HIT" : "MISS")
                 .header("X-Kestrel-Backfill-Status", result.backfillStatus() != null ? result.backfillStatus() : "NONE")

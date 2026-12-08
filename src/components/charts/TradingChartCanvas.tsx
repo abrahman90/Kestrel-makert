@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bell, CheckCircle2, ChevronLeft, ChevronRight, ChevronsRight, Plus, X, Zap } from 'lucide-react';
 import {
   Candle,
@@ -371,7 +371,22 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const [isHoveringPriceAxis, setIsHoveringPriceAxis] = useState(false);
   const priceDragStartRef = useRef<{ y: number; startZoom: number; startOffset: number } | null>(null);
 
-  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+  const axisPlusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastHoveredBarIdxRef = useRef<number | null>(null);
+  const setHoverPosImperativeRef = useRef<(next: { x: number; y: number } | null) => void>(() => {});
+  const setHoverPos = useCallback((next: { x: number; y: number } | null) => {
+    setHoverPosImperativeRef.current(next);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(hoverRafRef.current);
+        hoverRafRef.current = null;
+      }
+    };
+  }, []);
   const [hoveredDrawingId, setHoveredDrawingId] = useState<string | null>(null);
   const [hoveredHandle, setHoveredHandle] = useState<HoveredHandleInfo | null>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -1420,19 +1435,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     }
   }, [inlineTextEditSeq, selectedDrawingId, drawings]);
 
-  const hoveredBarIndex = useMemo(() => {
-    if (!hoverPos || hoverPos.x > plotWidth) return null;
-    return xToIndex(hoverPos.x);
-  }, [hoverPos, plotWidth, viewStart, actualCount]);
-
-  useEffect(() => {
-    if (!onHoverCandle) return;
-    if (hoveredBarIndex === null || !displayCandles[hoveredBarIndex]) {
-      onHoverCandle(null, null);
-    } else {
-      onHoverCandle(displayCandles[hoveredBarIndex], hoveredBarIndex);
-    }
-  }, [hoveredBarIndex, displayCandles, onHoverCandle]);
+  // Hover bar index is resolved imperatively inside renderCanvasFrame (zero React commits on mousemove)
+  const hoveredBarIndex: number | null = null;
 
   const resolvePositionData = (d: Pick<ChartDrawing, 'tool' | 'points' | 'positionData'>): PositionDrawingData | null => {
     if (d.tool !== 'long_position' && d.tool !== 'short_position') return null;
@@ -1771,12 +1775,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     }
   };
 
-  // Main Canvas Render Loop (shared between React render effect and imperative rAF live-tick store)
+  // Main Canvas Render Loop (shared between React render effect and imperative rAF live-tick / crosshair updates)
   const renderCanvasFrame = (imperativeCandles?: Candle[]) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const hoverPos = hoverPosRef.current;
 
     // Resolve frame data: imperative rAF path uses incremental O(1) indicator updates with zero React commits
     let frameDisplayCandles = displayCandles;
@@ -1833,17 +1839,41 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         frameMaxPrice = Math.max(frameMinPrice + 0.00001, mid + halfSpan);
       }
 
-      // Direct DOM update for latest OHLC + bar delta + volume legend readout when not hovering a historical bar
-      // (Zero React commits per tick; spans have zero React children so React never reconciles their text nodes.)
-      if (hoveredBarIndex === null && frameDisplayCandles.length > 0) {
-        const latest = frameDisplayCandles[frameDisplayCandles.length - 1];
+      // Direct DOM update for OHLC + bar delta + volume legend readout (zero React commits on ticks or hover)
+      if (frameDisplayCandles.length > 0) {
+        const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;
+        const targetCandle =
+          hoverIdx !== null && frameDisplayCandles[hoverIdx]
+            ? frameDisplayCandles[hoverIdx]
+            : frameDisplayCandles[frameDisplayCandles.length - 1];
         const dec =
           typeof visualSettings.pricePrecision === 'number' &&
           visualSettings.pricePrecision >= 0 &&
           visualSettings.pricePrecision <= 8
             ? visualSettings.pricePrecision
             : instrument.decimals;
-        syncOhlcLegendDom(latest, dec);
+        syncOhlcLegendDom(targetCandle, dec);
+      }
+    } else if (frameDisplayCandles.length > 0) {
+      const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;
+      const targetCandle =
+        hoverIdx !== null && frameDisplayCandles[hoverIdx]
+          ? frameDisplayCandles[hoverIdx]
+          : frameDisplayCandles[frameDisplayCandles.length - 1];
+      const dec =
+        typeof visualSettings.pricePrecision === 'number' &&
+        visualSettings.pricePrecision >= 0 &&
+        visualSettings.pricePrecision <= 8
+          ? visualSettings.pricePrecision
+          : instrument.decimals;
+      syncOhlcLegendDom(targetCandle, dec);
+      if (onHoverCandle && hoverIdx !== lastHoveredBarIdxRef.current) {
+        lastHoveredBarIdxRef.current = hoverIdx;
+        if (hoverIdx === null || !frameDisplayCandles[hoverIdx]) {
+          onHoverCandle(null, null);
+        } else {
+          onHoverCandle(frameDisplayCandles[hoverIdx], hoverIdx);
+        }
       }
     }
 
@@ -4723,7 +4753,6 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     dragState,
     pendingPoints,
     brushPoints,
-    hoverPos,
     magnetMode,
     resolvedMagnet,
     cursorMode,
@@ -5232,6 +5261,43 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           }
         }
       }
+    }
+  };
+
+  // Imperative crosshair + price-axis '+' button updater (zero React commits on mousemove)
+  setHoverPosImperativeRef.current = (next: { x: number; y: number } | null) => {
+    hoverPosRef.current = next;
+    const btn = axisPlusBtnRef.current;
+    if (btn) {
+      const canShowPlus =
+        !readOnly &&
+        showPlusAxisBtn &&
+        Boolean(onCreateAlertAtPrice) &&
+        Boolean(next) &&
+        next!.y >= topPad &&
+        next!.y <= topPad + mainPaneHeight &&
+        !isPanning &&
+        !isDraggingPriceAxis &&
+        !dragState &&
+        !draggingAlert &&
+        !contextMenu;
+      if (canShowPlus && next) {
+        const clampedTop = Math.max(topPad, Math.min(topPad + mainPaneHeight - 20, next.y - 10));
+        const price = roundPriceToDecimals(yToPrice(next.y), instrument.decimals);
+        const formatted = formatPrice(price, instrument.decimals);
+        btn.style.display = 'flex';
+        btn.style.top = `${clampedTop}px`;
+        btn.title = `Add alert on ${instrument.symbol} at ${formatted}`;
+        btn.setAttribute('aria-label', `Add alert at ${formatted}`);
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+    if (hoverRafRef.current === null && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      hoverRafRef.current = window.requestAnimationFrame(() => {
+        hoverRafRef.current = null;
+        imperativeDrawRef.current?.();
+      });
     }
   };
 
@@ -6683,44 +6749,32 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         );
       })}
 
-      {/* Hover '+' Button on the Price Axis at Crosshair Level */}
-      {!readOnly &&
-        showPlusAxisBtn &&
-        onCreateAlertAtPrice &&
-        hoverPos &&
-        hoverPos.y >= topPad &&
-        hoverPos.y <= topPad + mainPaneHeight &&
-        !isPanning &&
-        !isDraggingPriceAxis &&
-        !dragState &&
-        !draggingAlert &&
-        !contextMenu && (
-          <button
-            type="button"
-            style={{
-              left: Math.max(4, plotWidth - 22),
-              top: Math.max(topPad, Math.min(topPad + mainPaneHeight - 20, hoverPos.y - 10)),
-            }}
-            onMouseEnter={() => setHoveringAxisPlus(true)}
-            onMouseLeave={() => setHoveringAxisPlus(false)}
-            onClick={(e) => {
-              e.stopPropagation();
-              const price = roundPriceToDecimals(yToPrice(hoverPos.y), instrument.decimals);
-              onCreateAlertAtPrice(price);
-            }}
-            title={`Add alert on ${instrument.symbol} at ${formatPrice(
-              roundPriceToDecimals(yToPrice(hoverPos.y), instrument.decimals),
-              instrument.decimals
-            )}`}
-            aria-label={`Add alert at ${formatPrice(
-              roundPriceToDecimals(yToPrice(hoverPos.y), instrument.decimals),
-              instrument.decimals
-            )}`}
-            className="absolute z-20 w-5 h-5 rounded bg-[#131722] hover:bg-[#2962FF] text-white border border-white/25 shadow flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
-          >
-            <Plus className="w-3 h-3" />
-          </button>
-        )}
+      {/* Hover '+' Button on the Price Axis at Crosshair Level (positioned imperatively with zero React commits) */}
+      {!readOnly && showPlusAxisBtn && onCreateAlertAtPrice && (
+        <button
+          ref={axisPlusBtnRef}
+          type="button"
+          style={{
+            display: 'none',
+            left: Math.max(4, plotWidth - 22),
+            top: topPad,
+          }}
+          onMouseEnter={() => setHoveringAxisPlus(true)}
+          onMouseLeave={() => setHoveringAxisPlus(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            const curHover = hoverPosRef.current;
+            if (!curHover) return;
+            const price = roundPriceToDecimals(yToPrice(curHover.y), instrument.decimals);
+            onCreateAlertAtPrice(price);
+          }}
+          title={`Add alert on ${instrument.symbol}`}
+          aria-label="Add price alert"
+          className="absolute z-20 w-5 h-5 rounded bg-[#131722] hover:bg-[#2962FF] text-white border border-white/25 shadow items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+        >
+          <Plus className="w-3 h-3" />
+        </button>
+      )}
 
       {/* Bottom X-Axis Purple Lightning (⚡) News Markers & Floating "Latest updates" Card */}
       {!readOnly && replayMode !== 'active' && timelineNewsMarkers.length > 0 && (

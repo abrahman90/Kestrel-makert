@@ -55,6 +55,12 @@ public class UserAccountService implements UserActiveChecker {
     private final AvatarStorage avatarStorage;
     private final KestrelProperties properties;
 
+    private record CachedPlan(UserPlan plan, long expiresAtMs) {
+    }
+
+    private final java.util.concurrent.ConcurrentMap<UUID, CachedPlan> planCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @Autowired
     public UserAccountService(
             UserRepository userRepository,
@@ -94,9 +100,16 @@ public class UserAccountService implements UserActiveChecker {
         if (userId == null) {
             return UserPlan.FREE;
         }
-        return userRepository.findById(userId)
+        long nowMs = System.currentTimeMillis();
+        CachedPlan cached = planCache.get(userId);
+        if (cached != null && nowMs < cached.expiresAtMs()) {
+            return cached.plan();
+        }
+        UserPlan plan = userRepository.findById(userId)
                 .map(u -> u.getPlanTier() != null ? u.getPlanTier() : UserPlan.FREE)
                 .orElse(UserPlan.FREE);
+        planCache.put(userId, new CachedPlan(plan, nowMs + 60_000L));
+        return plan;
     }
 
     @Transactional(readOnly = true)

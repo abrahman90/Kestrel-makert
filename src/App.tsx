@@ -3,10 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Profiler, useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AuthResponse } from './api/kestrelApi';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
-import { chartTelemetry } from './utils/chartTelemetry';
 import { AuthGate } from './components/auth/AuthGate';
 import { TopNavBar } from './components/layout/TopNavBar';
 import { LeftSidebar } from './components/layout/LeftSidebar';
@@ -243,11 +242,9 @@ class PlatformErrorBoundary extends React.Component<
 export default function App() {
   return (
     <PlatformErrorBoundary>
-      <Profiler id="platform-provider" onRender={chartTelemetry.onPlatformProfilerRender}>
-        <PlatformProvider>
-          <PlatformShell />
-        </PlatformProvider>
-      </Profiler>
+      <PlatformProvider>
+        <PlatformShell />
+      </PlatformProvider>
     </PlatformErrorBoundary>
   );
 }

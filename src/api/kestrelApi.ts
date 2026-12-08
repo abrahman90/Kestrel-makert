@@ -981,18 +981,22 @@ export const kestrelApi = {
         Boolean(dataSourceHeader?.toLowerCase().includes('stale')) ||
         Boolean(lastCandle?.dataSource?.toLowerCase().includes('stale'));
 
-      chartTelemetry.recordCandlesApi({
-        symbol,
-        timeframe,
-        format,
-        durationMs: meta.durationMs,
-        httpStatus: meta.status,
-        cacheHeader,
-        backfillStatus,
-        candleCount: candles.length,
-        transferSizeBytes: meta.transferSizeBytes,
-        decodedSizeBytes: meta.decodedSizeBytes,
-      });
+      // Only record latest-window (first-load) calls into Candles API / Cache Hit Ratio telemetry;
+      // background `before`-cursor pagination pages intentionally bypass the latest-500 Redis cache.
+      if (opts.before === undefined) {
+        chartTelemetry.recordCandlesApi({
+          symbol,
+          timeframe,
+          format,
+          durationMs: meta.durationMs,
+          httpStatus: meta.status,
+          cacheHeader,
+          backfillStatus,
+          candleCount: candles.length,
+          transferSizeBytes: meta.transferSizeBytes,
+          decodedSizeBytes: meta.decodedSizeBytes,
+        });
+      }
 
       return {
         candles,
