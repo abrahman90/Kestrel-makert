@@ -2,6 +2,7 @@ package com.kestrel.marketdata.application;
 
 import com.kestrel.common.exception.KestrelException;
 import com.kestrel.common.util.AssetClass;
+import com.kestrel.marketdata.collector.DeepHistoryBackfillService;
 import com.kestrel.marketdata.collector.HistoricalCandleBackfillService;
 import com.kestrel.marketdata.collector.MarketDataCollector;
 import com.kestrel.marketdata.collector.MarketDataProvider;
@@ -43,6 +44,22 @@ public class MarketDataAdminService {
     private final CandleBatchWriter candleBatchWriter;
     private final ObjectProvider<KafkaConsumerLagMetrics> kafkaLagMetricsProvider;
     private final ObjectProvider<TwelveDataSymbolRegistry> symbolRegistryProvider;
+    private final ObjectProvider<DeepHistoryBackfillService> deepBackfillServiceProvider;
+
+    public record CandleHistorySeriesView(
+            String symbol,
+            String timeframe,
+            long storedBars,
+            int targetBars,
+            int providerDepthBars,
+            String provider,
+            String status,
+            Instant oldestOpenTime,
+            Instant newestOpenTime,
+            String lastError,
+            Instant updatedAt
+    ) {
+    }
 
     public record AdminSymbolPageView(
             List<SymbolRef> items,
@@ -266,6 +283,39 @@ public class MarketDataAdminService {
                 kafkaLag,
                 groupLags
         );
+    }
+
+    @Transactional(readOnly = true)
+    public List<CandleHistorySeriesView> getCandleHistoryStatus(String symbolFilter, String timeframeFilter) {
+        DeepHistoryBackfillService svc = deepBackfillServiceProvider != null
+                ? deepBackfillServiceProvider.getIfAvailable()
+                : null;
+        if (svc == null) {
+            return List.of();
+        }
+        String normSym = symbolFilter != null && !symbolFilter.isBlank()
+                ? symbolFilter.trim().toUpperCase(Locale.ROOT)
+                : null;
+        String normTf = timeframeFilter != null && !timeframeFilter.isBlank()
+                ? timeframeFilter.trim()
+                : null;
+        return svc.listAllHistoryStatus().stream()
+                .filter(row -> normSym == null || row.symbol().equalsIgnoreCase(normSym))
+                .filter(row -> normTf == null || (row.timeframe() != null && row.timeframe().getCode().equalsIgnoreCase(normTf)))
+                .map(row -> new CandleHistorySeriesView(
+                        row.symbol(),
+                        row.timeframe() != null ? row.timeframe().getCode() : "",
+                        row.storedBars(),
+                        row.targetBars(),
+                        row.providerDepthBars(),
+                        row.provider(),
+                        row.status(),
+                        row.oldestOpenTime(),
+                        row.newestOpenTime(),
+                        row.lastError(),
+                        row.updatedAt()
+                ))
+                .toList();
     }
 
     private static String validateSymbolCode(String raw) {

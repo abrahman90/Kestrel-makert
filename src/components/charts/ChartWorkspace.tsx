@@ -63,7 +63,12 @@ import {
 } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
 import { getTimeframeDurationSeconds } from '../../utils/candleTimer';
-import { chartCandleCache } from '../../utils/chartCandleCache';
+import {
+  chartCandleCache,
+  HistoryEndState,
+  mergeLatestWindowWithCached,
+} from '../../utils/chartCandleCache';
+import { ChartHistoryPrefetcher } from '../../utils/chartHistoryPrefetcher';
 import { ChartLiveSeriesStore } from '../../utils/chartLiveSeriesStore';
 import { resolveMarketFreshness } from '../../utils/marketFreshness';
 import {
@@ -445,6 +450,7 @@ function mergeTemplates(remote: DrawingTemplate[], local: DrawingTemplate[]): Dr
 export function ChartWorkspace() {
   const {
     theme,
+    authUser,
     instruments,
     selectedSymbol,
     setSelectedSymbol,
@@ -498,8 +504,14 @@ export function ChartWorkspace() {
   const [candlesRetrySeq, setCandlesRetrySeq] = useState<number>(0);
   const [loadingOlderHistory, setLoadingOlderHistory] = useState<boolean>(false);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(true);
+  const [historyEndState, setHistoryEndState] = useState<HistoryEndState>('more');
+  const userMaxHistoryBars =
+    authUser?.maxHistoryBars && authUser.maxHistoryBars > 0 ? authUser.maxHistoryBars : 5000;
+  const [historyLimitBars, setHistoryLimitBars] = useState<number>(userMaxHistoryBars);
   const fetchingOlderRef = useRef<boolean>(false);
   const hasMoreHistoryRef = useRef<boolean>(true);
+  const historyEndStateRef = useRef<HistoryEndState>('more');
+  const prefetcherRef = useRef<ChartHistoryPrefetcher | null>(null);
   const oldestRequestedBeforeRef = useRef<number | null>(null);
   const olderHistoryAbortRef = useRef<AbortController | null>(null);
   const historySessionKeyRef = useRef<string>('');
@@ -1386,7 +1398,9 @@ export function ChartWorkspace() {
       });
     }
 
-    // Abort any in-flight scroll-left older history request from the previous symbol/timeframe
+    // Abort any in-flight older history prefetcher/request from the previous symbol/timeframe
+    prefetcherRef.current?.dispose();
+    prefetcherRef.current = null;
     olderHistoryAbortRef.current?.abort();
     olderHistoryAbortRef.current = null;
     historySessionKeyRef.current = sessionKey;
@@ -1394,10 +1408,93 @@ export function ChartWorkspace() {
     oldestRequestedBeforeRef.current = null;
     pendingLiveCandlesRef.current = [];
     setLoadingOlderHistory(false);
+    setHistoryLimitBars(userMaxHistoryBars);
     setCandlesError(null);
     setColdStartPending(false);
     setActiveRange(null);
     setHistoryNotice(null);
+
+    const createSessionPrefetcher = (initialEndState: HistoryEndState, maxBars: number) => {
+      prefetcherRef.current?.dispose();
+      const prefetcher = new ChartHistoryPrefetcher({
+        symbol: sym,
+        timeframe,
+        maxHistoryBars: maxBars,
+        pageSize: 500,
+        initialEndState,
+        getCurrentCandles: () => liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current,
+        fetchPage: ({ symbol: s, timeframe: tf, before, limit, signal }) =>
+          kestrelApi.getCandlesWithMeta(s, tf, {
+            before,
+            limit,
+            format: 'compact',
+            signal,
+          }),
+        onPagePrepended: (olderCandles, nextState, limitBars) => {
+          if (cancelled || historySessionKeyRef.current !== sessionKey) return 0;
+          const latestSnapshot = liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current;
+          const merged = mergePrependedCandles(olderCandles, latestSnapshot);
+          if (merged.prependedCount === 0) return 0;
+
+          const capped =
+            merged.candles.length > limitBars
+              ? merged.candles.slice(merged.candles.length - limitBars)
+              : merged.candles;
+          const effectiveShift = capped.length - latestSnapshot.length;
+
+          liveSeriesStoreRef.current?.replaceSeries(capped, 'prepend');
+          candlesRef.current = liveSeriesStoreRef.current?.getCandles() ?? capped;
+          setCandles(capped);
+
+          const more = nextState === 'more' || nextState === 'backfill_pending';
+          hasMoreHistoryRef.current = more;
+          historyEndStateRef.current = nextState;
+          chartCandleCache.syncCandles(sym, timeframe, capped, more, nextState);
+
+          if (effectiveShift > 0) {
+            commitDrawings(
+              (prev) =>
+                prev.map((d) => {
+                  if (d.symbol !== sym) return d;
+                  return {
+                    ...d,
+                    points: d.points.map((p) => ({ ...p, index: p.index + effectiveShift })),
+                    positionData: d.positionData
+                      ? {
+                          ...d.positionData,
+                          startIndex: d.positionData.startIndex + effectiveShift,
+                          endIndex: d.positionData.endIndex + effectiveShift,
+                        }
+                      : undefined,
+                  };
+                }),
+              false
+            );
+          }
+          return Math.max(0, effectiveShift);
+        },
+        onStateChange: ({ loading, endState, limitBars }) => {
+          if (cancelled || historySessionKeyRef.current !== sessionKey) return;
+          fetchingOlderRef.current = loading;
+          setLoadingOlderHistory(loading);
+          historyEndStateRef.current = endState;
+          setHistoryEndState(endState);
+          setHistoryLimitBars(limitBars);
+          const more = endState === 'more' || endState === 'backfill_pending';
+          hasMoreHistoryRef.current = more;
+          setHasMoreHistory(more);
+          chartCandleCache.syncCandles(
+            sym,
+            timeframe,
+            liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current,
+            more,
+            endState
+          );
+        },
+      });
+      prefetcherRef.current = prefetcher;
+      return prefetcher;
+    };
 
     // B3: Instant frame-1 hydration from bounded in-memory (symbol, timeframe) LRU cache
     const cached = chartCandleCache.get(sym, timeframe);
@@ -1409,8 +1506,14 @@ export function ChartWorkspace() {
       candlesRef.current = store.getCandles();
       setCandlesLoading(false);
       setCandlesStale(cached.stale);
-      hasMoreHistoryRef.current = cached.hasMoreHistory;
-      setHasMoreHistory(cached.hasMoreHistory);
+      const cachedEndState: HistoryEndState =
+        cached.candles.length >= userMaxHistoryBars
+          ? 'plan_limit'
+          : cached.historyEndState ?? (cached.hasMoreHistory ? 'more' : 'exhausted');
+      hasMoreHistoryRef.current = cachedEndState === 'more' || cachedEndState === 'backfill_pending';
+      historyEndStateRef.current = cachedEndState;
+      setHasMoreHistory(hasMoreHistoryRef.current);
+      setHistoryEndState(cachedEndState);
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         candlesRafId = window.requestAnimationFrame(() => {
           if (!cancelled) {
@@ -1426,7 +1529,9 @@ export function ChartWorkspace() {
       setCandlesLoading(true);
       setCandlesStale(false);
       hasMoreHistoryRef.current = true;
+      historyEndStateRef.current = 'more';
       setHasMoreHistory(true);
+      setHistoryEndState('more');
     }
 
     kestrelApi
@@ -1437,7 +1542,16 @@ export function ChartWorkspace() {
       })
       .then((res) => {
         if (cancelled) return;
-        let mergedSeries = res.candles;
+        const effectiveLimitBars =
+          typeof res.historyLimitBars === 'number' && res.historyLimitBars > 0
+            ? res.historyLimitBars
+            : userMaxHistoryBars;
+        setHistoryLimitBars(effectiveLimitBars);
+
+        // Preserve previously prefetched older pages when refreshing the latest 500-bar tail
+        let mergedSeries = hasCachedCandles && cached
+          ? mergeLatestWindowWithCached(res.candles, cached.candles, effectiveLimitBars)
+          : res.candles;
         if (pendingLiveCandlesRef.current.length > 0) {
           for (const item of pendingLiveCandlesRef.current) {
             mergedSeries = applyLiveCandleUpdate(mergedSeries, item.candle, {
@@ -1451,13 +1565,23 @@ export function ChartWorkspace() {
         const isColdStart =
           mergedSeries.length === 0 &&
           (res.backfillStatus === 'PENDING' || res.backfillStatus === 'REFRESHING');
-        const more = mergedSeries.length > 0;
+
+        let initialEndState: HistoryEndState = 'more';
+        if (res.historyLimitReached || mergedSeries.length >= effectiveLimitBars) {
+          initialEndState = 'plan_limit';
+        } else if (mergedSeries.length === 0) {
+          initialEndState = isColdStart ? 'backfill_pending' : 'exhausted';
+        } else if (cached && cached.candles.length >= mergedSeries.length && cached.historyEndState !== 'more') {
+          initialEndState = cached.historyEndState;
+        }
+        const more = initialEndState === 'more' || initialEndState === 'backfill_pending';
 
         if (mergedSeries.length > 0) {
           chartCandleCache.set(sym, timeframe, mergedSeries, {
             stale: res.stale,
             dataSource: res.dataSource,
             hasMoreHistory: more,
+            historyEndState: initialEndState,
           });
         }
 
@@ -1466,19 +1590,30 @@ export function ChartWorkspace() {
         candlesRef.current = store.getCandles();
         setColdStartPending(isColdStart);
         hasMoreHistoryRef.current = more;
+        historyEndStateRef.current = initialEndState;
         setHasMoreHistory(more);
+        setHistoryEndState(initialEndState);
 
-        if (
-          !hasCachedCandles &&
-          mergedSeries.length > 0 &&
-          typeof window !== 'undefined' &&
-          typeof window.requestAnimationFrame === 'function'
-        ) {
+        const prefetcher = createSessionPrefetcher(initialEndState, effectiveLimitBars);
+
+        const triggerPostFirstPaintPrefetch = () => {
+          if (cancelled || replayPhaseRef.current !== 'off') return;
+          if (mergedSeries.length > 0 && initialEndState === 'more') {
+            prefetcher.startBackgroundPrefetch();
+          }
+        };
+
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
           candlesRafId = window.requestAnimationFrame(() => {
             if (!cancelled) {
-              chartTelemetry.markFirstCandlesDrawn(telemetryLoadId);
+              if (!hasCachedCandles && mergedSeries.length > 0) {
+                chartTelemetry.markFirstCandlesDrawn(telemetryLoadId);
+              }
+              triggerPostFirstPaintPrefetch();
             }
           });
+        } else {
+          triggerPostFirstPaintPrefetch();
         }
 
         // B4: Cold-start fallback timer in case candles_refreshed occurred during a brief WS reconnect
@@ -1543,6 +1678,8 @@ export function ChartWorkspace() {
     return () => {
       cancelled = true;
       abortController.abort();
+      prefetcherRef.current?.dispose();
+      prefetcherRef.current = null;
       if (paintRafId !== null && typeof window !== 'undefined') {
         window.cancelAnimationFrame(paintRafId);
       }
@@ -1553,7 +1690,7 @@ export function ChartWorkspace() {
         window.clearTimeout(coldStartFallbackTimer);
       }
     };
-  }, [instrument?.symbol, timeframe, candlesRetrySeq]);
+  }, [instrument?.symbol, timeframe, candlesRetrySeq, userMaxHistoryBars]);
 
   // B5 + B8: Active-only WebSocket candle & tick subscriptions routed through the imperative
   // rAF-batched ChartLiveSeriesStore (ZERO setCandles per tick; React syncs only on bar rollover)
@@ -1589,9 +1726,15 @@ export function ChartWorkspace() {
 
     const unsubscribeBackfillRefresh = subscribeCandleRefresh(sym, timeframe, () => {
       if (disposed) return;
-      chartTelemetry.recordColdStartResolved(sym, timeframe);
-      chartCandleCache.invalidate(sym, timeframe);
-      setCandlesRetrySeq((s) => s + 1);
+      const currentBars = store.getCandles();
+      if (currentBars.length === 0) {
+        chartTelemetry.recordColdStartResolved(sym, timeframe);
+        chartCandleCache.invalidate(sym, timeframe);
+        setCandlesRetrySeq((s) => s + 1);
+      } else {
+        // Deep history page landed in DB — resume older-history prefetcher without flashing chart
+        prefetcherRef.current?.notifyServerBackfillRefreshed();
+      }
     });
 
     const unsubscribeTicks = subscribeTickStream(sym, (tick) => {
@@ -2705,10 +2848,14 @@ export function ChartWorkspace() {
     [quickTfInput, setTimeframe]
   );
 
-  // B2: Scroll-left pagination using before=<earliestTime> & format=compact + AbortController
+  // B2 + Phase 5: Scroll-left pagination coordinated with ChartHistoryPrefetcher (deduped & aborted on switch)
   const handleLoadOlderHistory = useCallback(async () => {
     if (!instrument?.symbol) return;
     if (replayPhaseRef.current !== 'off') return;
+    if (prefetcherRef.current) {
+      await prefetcherRef.current.requestNextPageNow('scroll');
+      return;
+    }
     if (fetchingOlderRef.current || !hasMoreHistoryRef.current) return;
     const current = liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current;
     if (current.length === 0) return;
@@ -2727,7 +2874,7 @@ export function ChartWorkspace() {
     setLoadingOlderHistory(true);
 
     try {
-      const older = await kestrelApi.getCandles(sym, timeframe, {
+      const res = await kestrelApi.getCandlesWithMeta(sym, timeframe, {
         before: earliestTime,
         limit: 500,
         format: 'compact',
@@ -2735,52 +2882,81 @@ export function ChartWorkspace() {
       });
       if (historySessionKeyRef.current !== sessionKey || controller.signal.aborted) return;
 
+      const older = res.candles;
+      const effectiveLimitBars = res.historyLimitBars ?? userMaxHistoryBars;
+      setHistoryLimitBars(effectiveLimitBars);
+      const serverPending =
+        res.rawBackfillStatus === 'PENDING' ||
+        res.rawBackfillStatus === 'PARTIAL' ||
+        res.rawBackfillStatus === 'REFRESHING';
+
       const latestSnapshot = liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current;
       const merged = mergePrependedCandles(older, latestSnapshot);
       if (merged.prependedCount === 0) {
-        hasMoreHistoryRef.current = false;
-        setHasMoreHistory(false);
+        const nextEnd: HistoryEndState = res.historyLimitReached
+          ? 'plan_limit'
+          : serverPending
+          ? 'backfill_pending'
+          : 'exhausted';
+        historyEndStateRef.current = nextEnd;
+        setHistoryEndState(nextEnd);
+        hasMoreHistoryRef.current = nextEnd === 'backfill_pending';
+        setHasMoreHistory(hasMoreHistoryRef.current);
         return;
       }
 
-      liveSeriesStoreRef.current?.replaceSeries(merged.candles, 'prepend');
-      candlesRef.current = liveSeriesStoreRef.current?.getCandles() ?? merged.candles;
-      setCandles(merged.candles);
-      const stillMore = older.length >= 50;
-      chartCandleCache.syncCandles(sym, timeframe, merged.candles, stillMore);
+      const capped =
+        merged.candles.length > effectiveLimitBars
+          ? merged.candles.slice(merged.candles.length - effectiveLimitBars)
+          : merged.candles;
+      liveSeriesStoreRef.current?.replaceSeries(capped, 'prepend');
+      candlesRef.current = liveSeriesStoreRef.current?.getCandles() ?? capped;
+      setCandles(capped);
 
-      // Shift existing drawing indices for this symbol by +prependedCount so they stay anchored to their candles
-      const shift = merged.prependedCount;
-      commitDrawings(
-        (prev) =>
-          prev.map((d) => {
-            if (d.symbol !== sym) return d;
-            return {
-              ...d,
-              points: d.points.map((p) => ({ ...p, index: p.index + shift })),
-              positionData: d.positionData
-                ? {
-                    ...d.positionData,
-                    startIndex: d.positionData.startIndex + shift,
-                    endIndex: d.positionData.endIndex + shift,
-                  }
-                : undefined,
-            };
-          }),
-        false
-      );
+      const nextEnd: HistoryEndState =
+        res.historyLimitReached || capped.length >= effectiveLimitBars
+          ? 'plan_limit'
+          : older.length >= 50
+          ? 'more'
+          : serverPending
+          ? 'backfill_pending'
+          : 'exhausted';
+      const stillMore = nextEnd === 'more' || nextEnd === 'backfill_pending';
+      historyEndStateRef.current = nextEnd;
+      setHistoryEndState(nextEnd);
+      hasMoreHistoryRef.current = stillMore;
+      setHasMoreHistory(stillMore);
+      chartCandleCache.syncCandles(sym, timeframe, capped, stillMore, nextEnd);
 
-      if (!stillMore) {
-        hasMoreHistoryRef.current = false;
-        setHasMoreHistory(false);
+      const shift = capped.length - latestSnapshot.length;
+      if (shift > 0) {
+        commitDrawings(
+          (prev) =>
+            prev.map((d) => {
+              if (d.symbol !== sym) return d;
+              return {
+                ...d,
+                points: d.points.map((p) => ({ ...p, index: p.index + shift })),
+                positionData: d.positionData
+                  ? {
+                      ...d.positionData,
+                      startIndex: d.positionData.startIndex + shift,
+                      endIndex: d.positionData.endIndex + shift,
+                    }
+                  : undefined,
+              };
+            }),
+          false
+        );
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
-      // Stop tight retry loops on network error until user switches symbol/timeframe
       hasMoreHistoryRef.current = false;
+      historyEndStateRef.current = 'exhausted';
       setHasMoreHistory(false);
+      setHistoryEndState('exhausted');
     } finally {
       if (olderHistoryAbortRef.current === controller) {
         olderHistoryAbortRef.current = null;
@@ -2790,7 +2966,7 @@ export function ChartWorkspace() {
         setLoadingOlderHistory(false);
       }
     }
-  }, [instrument?.symbol, timeframe, commitDrawings]);
+  }, [instrument?.symbol, timeframe, commitDrawings, userMaxHistoryBars]);
 
   const compareInstrument = useMemo(
     () =>
@@ -3525,6 +3701,8 @@ export function ChartWorkspace() {
                 onRequestOlderHistory={handleLoadOlderHistory}
                 loadingOlderHistory={loadingOlderHistory}
                 hasMoreHistory={replay.phase === 'off' ? hasMoreHistory : false}
+                historyEndState={replay.phase === 'off' ? historyEndState : 'more'}
+                historyLimitBars={historyLimitBars}
                 alerts={symbolAlerts}
                 onCreateAlertAtPrice={handleCreateAlertAtPrice}
                 onDrawHorizontalAtPrice={handleDrawHorizontalAtPrice}

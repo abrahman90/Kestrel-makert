@@ -23,7 +23,9 @@ public record AuthResponse(
             String avatarUrl,
             long avatarVersion,
             String accountStatus,
-            boolean emailVerified
+            boolean emailVerified,
+            String planTier,
+            int maxHistoryBars
     ) {
         public static AuthUserDto from(UserAccountSnapshot u) {
             return new AuthUserDto(
@@ -36,7 +38,9 @@ public record AuthResponse(
                     u.avatarUrl(),
                     u.avatarVersion(),
                     u.accountStatus(),
-                    u.emailVerified()
+                    u.emailVerified(),
+                    u.planTier() != null ? u.planTier() : "FREE",
+                    u.maxHistoryBars() > 0 ? u.maxHistoryBars() : 5000
             );
         }
     }

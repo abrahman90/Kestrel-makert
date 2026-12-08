@@ -1,9 +1,12 @@
 package com.kestrel.chart.application;
 
+import com.kestrel.common.config.KestrelProperties;
 import com.kestrel.common.util.Timeframe;
+import com.kestrel.common.util.UserPlan;
 import com.kestrel.marketdata.application.CandleView;
 import com.kestrel.marketdata.application.MarketDataQueryService;
 import com.kestrel.marketdata.application.RedisCandleSeriesCache;
+import com.kestrel.marketdata.collector.DeepHistoryBackfillService;
 import com.kestrel.marketdata.collector.LiveHistoricalCandleService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,12 +22,16 @@ public class ChartQueryService {
     private final MarketDataQueryService marketDataQueryService;
     private final LiveHistoricalCandleService liveHistoricalCandleService;
     private final RedisCandleSeriesCache candleSeriesCache;
+    private final DeepHistoryBackfillService deepHistoryBackfillService;
+    private final KestrelProperties properties;
 
     @Autowired
     public ChartQueryService(
             MarketDataQueryService marketDataQueryService,
             ObjectProvider<LiveHistoricalCandleService> liveHistoricalCandleServiceProvider,
-            ObjectProvider<RedisCandleSeriesCache> candleSeriesCacheProvider) {
+            ObjectProvider<RedisCandleSeriesCache> candleSeriesCacheProvider,
+            ObjectProvider<DeepHistoryBackfillService> deepHistoryBackfillServiceProvider,
+            ObjectProvider<KestrelProperties> propertiesProvider) {
         this.marketDataQueryService = marketDataQueryService;
         this.liveHistoricalCandleService = liveHistoricalCandleServiceProvider != null
                 ? liveHistoricalCandleServiceProvider.getIfAvailable()
@@ -32,25 +39,42 @@ public class ChartQueryService {
         this.candleSeriesCache = candleSeriesCacheProvider != null
                 ? candleSeriesCacheProvider.getIfAvailable()
                 : null;
+        this.deepHistoryBackfillService = deepHistoryBackfillServiceProvider != null
+                ? deepHistoryBackfillServiceProvider.getIfAvailable()
+                : null;
+        this.properties = propertiesProvider != null
+                ? propertiesProvider.getIfAvailable(KestrelProperties::new)
+                : new KestrelProperties();
     }
 
     public ChartQueryService(MarketDataQueryService marketDataQueryService) {
-        this(marketDataQueryService, (LiveHistoricalCandleService) null, (RedisCandleSeriesCache) null);
+        this(marketDataQueryService, null, null, null, new KestrelProperties());
     }
 
     ChartQueryService(
             MarketDataQueryService marketDataQueryService,
             LiveHistoricalCandleService liveHistoricalCandleService) {
-        this(marketDataQueryService, liveHistoricalCandleService, null);
+        this(marketDataQueryService, liveHistoricalCandleService, null, null, new KestrelProperties());
     }
 
     ChartQueryService(
             MarketDataQueryService marketDataQueryService,
             LiveHistoricalCandleService liveHistoricalCandleService,
             RedisCandleSeriesCache candleSeriesCache) {
+        this(marketDataQueryService, liveHistoricalCandleService, candleSeriesCache, null, new KestrelProperties());
+    }
+
+    ChartQueryService(
+            MarketDataQueryService marketDataQueryService,
+            LiveHistoricalCandleService liveHistoricalCandleService,
+            RedisCandleSeriesCache candleSeriesCache,
+            DeepHistoryBackfillService deepHistoryBackfillService,
+            KestrelProperties properties) {
         this.marketDataQueryService = marketDataQueryService;
         this.liveHistoricalCandleService = liveHistoricalCandleService;
         this.candleSeriesCache = candleSeriesCache;
+        this.deepHistoryBackfillService = deepHistoryBackfillService;
+        this.properties = properties != null ? properties : new KestrelProperties();
     }
 
     public List<CandleView> getCandles(
@@ -71,10 +95,6 @@ public class ChartQueryService {
         return getCandlesWithMetadata(symbol, timeframe, fromEpochSeconds, toEpochSeconds, null, limit);
     }
 
-    /**
-     * Non-blocking candle retrieval path: serves cached Redis series or indexed TimescaleDB
-     * history immediately and triggers asynchronous background backfill when data is missing or stale.
-     */
     public CandleSeriesResult getCandlesWithMetadata(
             String symbol,
             Timeframe timeframe,
@@ -82,15 +102,40 @@ public class ChartQueryService {
             Long toEpochSeconds,
             Long beforeEpochSeconds,
             int limit) {
+        int defaultMaxHistory = properties.getPlans().maxHistoryBarsFor(UserPlan.FREE);
+        return getCandlesWithMetadata(symbol, timeframe, fromEpochSeconds, toEpochSeconds,
+                beforeEpochSeconds, limit, defaultMaxHistory);
+    }
+
+    /**
+     * Non-blocking candle retrieval path: enforces per-plan history depth on the server,
+     * serves cached Redis series (hot path for latest 500 bars) or indexed TimescaleDB
+     * history immediately, and triggers asynchronous background backfill when older bars
+     * or latest data are missing.
+     */
+    public CandleSeriesResult getCandlesWithMetadata(
+            String symbol,
+            Timeframe timeframe,
+            Long fromEpochSeconds,
+            Long toEpochSeconds,
+            Long beforeEpochSeconds,
+            int limit,
+            int maxHistoryBars) {
+        int safePlanCap = Math.max(1, maxHistoryBars);
         boolean isLatestWindowRequest = fromEpochSeconds == null && toEpochSeconds == null && beforeEpochSeconds == null;
+        boolean limitExceedsPlan = limit > safePlanCap;
+        int effectiveLimit = Math.min(limit, safePlanCap);
 
         List<CandleView> candles = null;
         boolean cacheHit = false;
         String cachedDataSource = null;
+        boolean historyLimitReached = limitExceedsPlan;
 
-        if (isLatestWindowRequest && candleSeriesCache != null && limit <= RedisCandleSeriesCache.MAX_CACHED_CANDLES) {
+        // First-load hot path: latest 500 bars hits Redis directly with zero extra DB queries
+        if (isLatestWindowRequest && !limitExceedsPlan && candleSeriesCache != null
+                && effectiveLimit <= RedisCandleSeriesCache.MAX_CACHED_CANDLES) {
             Optional<RedisCandleSeriesCache.CachedSeriesPayload> cached =
-                    candleSeriesCache.getLatest(symbol, timeframe, limit);
+                    candleSeriesCache.getLatest(symbol, timeframe, effectiveLimit);
             if (cached.isPresent()) {
                 candles = cached.get().candles();
                 cachedDataSource = cached.get().dataSource();
@@ -102,7 +147,16 @@ public class ChartQueryService {
             Instant from = fromEpochSeconds != null ? Instant.ofEpochSecond(fromEpochSeconds) : null;
             Instant to = toEpochSeconds != null ? Instant.ofEpochSecond(toEpochSeconds) : null;
             Instant before = beforeEpochSeconds != null ? Instant.ofEpochSecond(beforeEpochSeconds) : null;
-            candles = marketDataQueryService.getCandles(symbol, timeframe, from, to, before, limit);
+            if (isLatestWindowRequest && !limitExceedsPlan) {
+                // Keep existing hot-path delegation so first load never adds extra DB queries
+                candles = marketDataQueryService.getCandles(symbol, timeframe, null, null, null, effectiveLimit);
+            } else {
+                MarketDataQueryService.BoundedCandleQueryResult bounded =
+                        marketDataQueryService.getCandlesWithinPlanLimit(
+                                symbol, timeframe, from, to, before, limit, safePlanCap);
+                candles = bounded.candles();
+                historyLimitReached = bounded.historyLimitReached();
+            }
         }
 
         String defaultSource = liveHistoricalCandleService != null
@@ -114,13 +168,21 @@ public class ChartQueryService {
 
         if (isLatestWindowRequest && liveHistoricalCandleService != null) {
             var refreshCheck = liveHistoricalCandleService.inspectAndTriggerBackgroundRefreshIfNeeded(
-                    symbol, timeframe, limit, candles.isEmpty());
+                    symbol, timeframe, effectiveLimit, candles.isEmpty());
             backfillStatus = refreshCheck.backfillStatus();
             if (refreshCheck.providerUnreachable()) {
                 stale = true;
                 resolvedSource = "stale";
             } else if (refreshCheck.dataSource() != null && !cacheHit) {
                 resolvedSource = refreshCheck.dataSource();
+            }
+        } else if (beforeEpochSeconds != null && !historyLimitReached
+                && candles.size() < effectiveLimit && deepHistoryBackfillService != null) {
+            // Non-blocking deep history backfill trigger when older bars are missing in DB
+            DeepHistoryBackfillService.BackfillEnqueueResult enqueue =
+                    deepHistoryBackfillService.inspectOrEnqueueForDeepHistory(symbol, timeframe, safePlanCap);
+            if (enqueue.enqueuedOrRunning()) {
+                backfillStatus = candles.isEmpty() ? "PENDING" : "PARTIAL";
             }
         }
 
@@ -143,12 +205,21 @@ public class ChartQueryService {
         }
 
         // Populate Redis cache from DB read when serving an uncached latest window
-        if (!cacheHit && isLatestWindowRequest && candleSeriesCache != null
-                && !candles.isEmpty() && limit <= RedisCandleSeriesCache.MAX_CACHED_CANDLES) {
-            candleSeriesCache.putLatest(symbol, timeframe, candles, resolvedSource, limit);
+        if (!cacheHit && isLatestWindowRequest && !limitExceedsPlan && candleSeriesCache != null
+                && !candles.isEmpty() && effectiveLimit <= RedisCandleSeriesCache.MAX_CACHED_CANDLES) {
+            candleSeriesCache.putLatest(symbol, timeframe, candles, resolvedSource, effectiveLimit);
         }
 
         Long ageSeconds = marketDataQueryService.computeQuoteAgeSeconds(symbol, candles);
-        return new CandleSeriesResult(candles, stale, resolvedSource, ageSeconds, cacheHit, backfillStatus);
+        return new CandleSeriesResult(
+                candles,
+                stale,
+                resolvedSource,
+                ageSeconds,
+                cacheHit,
+                backfillStatus,
+                historyLimitReached,
+                safePlanCap
+        );
     }
 }

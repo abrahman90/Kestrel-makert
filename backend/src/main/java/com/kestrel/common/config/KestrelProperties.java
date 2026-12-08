@@ -1,6 +1,9 @@
 package com.kestrel.common.config;
 
+import com.kestrel.common.util.UserPlan;
+import lombok.AllArgsConstructor;
 import lombok.Getter;
+import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -34,6 +37,7 @@ public class KestrelProperties {
     private Portfolio portfolio = new Portfolio();
     private RateLimit rateLimit = new RateLimit();
     private Analytics analytics = new Analytics();
+    private Plans plans = new Plans();
     private DevSeed devSeed = new DevSeed();
 
     @Getter
@@ -85,6 +89,24 @@ public class KestrelProperties {
         private TwelveData twelveData = new TwelveData();
         private long statsCacheTtlSeconds = 30;
         private Kafka kafka = new Kafka();
+        private DeepBackfill deepBackfill = new DeepBackfill();
+    }
+
+    @Getter
+    @Setter
+    public static class DeepBackfill {
+        private boolean enabled = true;
+        private boolean binanceEnabled = true;
+        private boolean twelveDataEnabled = false;
+        private boolean biquoteEnabled = false;
+        private int targetBars = 5000;
+        private int maxRequestsPerMinute = 20;
+        private long maxKafkaLag = 5000L;
+        private double maxPoolUsageRatio = 0.70;
+        private long pauseCheckDelayMs = 2000L;
+        private long pageDelayMs = 1500L;
+        private int binanceMaxRetries = 3;
+        private long binanceRetryBackoffMs = 750L;
     }
 
     @Getter
@@ -459,6 +481,34 @@ public class KestrelProperties {
         private long retentionCleanupIntervalMs = 21_600_000L; // 6 hours
         private int maxEventsPerBatch = 50;
         private int maxDistinctBuildVersions = 50;
+    }
+
+    @Getter
+    @Setter
+    public static class Plans {
+        private PlanTierConfig free = new PlanTierConfig(5000);
+        private PlanTierConfig pro = new PlanTierConfig(20000);
+
+        public int maxHistoryBarsFor(UserPlan plan) {
+            if (plan == UserPlan.PRO) {
+                return Math.max(500, pro.getMaxHistoryBars());
+            }
+            return Math.max(500, free.getMaxHistoryBars());
+        }
+
+        public int highestConfiguredHistoryBars() {
+            return Math.max(
+                    Math.max(500, free.getMaxHistoryBars()),
+                    Math.max(500, pro.getMaxHistoryBars()));
+        }
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class PlanTierConfig {
+        private int maxHistoryBars = 5000;
     }
 
     @Getter

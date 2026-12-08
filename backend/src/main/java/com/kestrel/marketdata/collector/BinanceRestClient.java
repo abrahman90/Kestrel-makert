@@ -7,8 +7,10 @@ import com.kestrel.common.util.Timeframe;
 import com.kestrel.marketdata.domain.CandleBatchWriter;
 import com.kestrel.marketdata.domain.SymbolEntity;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
@@ -23,21 +25,35 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Fetches real historical OHLCV klines from Binance's public REST API (no API key required)
- * for supported crypto spot pairs. Automatically falls back to {@code data-api.binance.vision}
- * if the primary host returns HTTP 451 (geo-restricted) or is unreachable.
+ * for supported crypto spot pairs. Supports {@code endTime}-cursor backwards paging (up to
+ * 1000 bars per request) with exponential backoff + jitter retries and automatic fallback to
+ * {@code data-api.binance.vision} when the primary host fails or returns HTTP 451.
  */
 @Slf4j
 @Component
 public class BinanceRestClient {
+
+    public static final int MAX_KLINES_PER_REQUEST = 1000;
 
     public record KlineFetchOutcome(
             List<CandleBatchWriter.CandleRow> candles,
             boolean providerReachable,
             String failureReason
     ) {
+    }
+
+    @FunctionalInterface
+    interface HttpSender {
+        HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException;
+    }
+
+    @FunctionalInterface
+    interface BackoffSleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 
     private static final String VISION_FALLBACK_URL = "https://data-api.binance.vision";
@@ -53,14 +69,29 @@ public class BinanceRestClient {
     private final KestrelProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final HttpSender httpSender;
+    private final BackoffSleeper sleeper;
 
+    @Autowired
     public BinanceRestClient(KestrelProperties properties, ObjectMapper objectMapper) {
+        this(properties, objectMapper, null, null);
+    }
+
+    BinanceRestClient(
+            KestrelProperties properties,
+            ObjectMapper objectMapper,
+            HttpSender customSender,
+            BackoffSleeper customSleeper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         int connectTimeoutMs = Math.max(1000, properties.getMarketdata().getBinance().getConnectTimeoutMs());
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(connectTimeoutMs))
                 .build();
+        this.httpSender = customSender != null
+                ? customSender
+                : req -> this.httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        this.sleeper = customSleeper != null ? customSleeper : Thread::sleep;
     }
 
     public boolean supportsSymbol(String kestrelSymbol) {
@@ -89,6 +120,18 @@ public class BinanceRestClient {
     }
 
     public KlineFetchOutcome fetchKlinesWithOutcome(SymbolEntity symbol, Timeframe timeframe, int limit) {
+        return fetchKlinesBeforeWithOutcome(symbol, timeframe, limit, null);
+    }
+
+    /**
+     * Fetches up to 1000 klines ending at or before {@code endTimeMs} (inclusive, UTC epoch millis).
+     * Retries transient timeouts, HTTP 429, and HTTP 5xx with exponential backoff + jitter.
+     */
+    public KlineFetchOutcome fetchKlinesBeforeWithOutcome(
+            SymbolEntity symbol,
+            Timeframe timeframe,
+            int limit,
+            Long endTimeMs) {
         if (symbol == null || timeframe == null) {
             return new KlineFetchOutcome(List.of(), false, "INVALID_ARGUMENT");
         }
@@ -97,19 +140,21 @@ public class BinanceRestClient {
             return new KlineFetchOutcome(List.of(), false, "UNSUPPORTED_SYMBOL");
         }
 
-        int safeLimit = Math.max(10, Math.min(limit, 1000));
+        int safeLimit = Math.max(10, Math.min(limit, MAX_KLINES_PER_REQUEST));
         String interval = toBinanceInterval(timeframe);
         String primaryBase = trimTrailingSlash(properties.getMarketdata().getBinance().getRestBaseUrl());
         if (primaryBase.isEmpty()) {
             primaryBase = VISION_FALLBACK_URL;
         }
 
-        KlineFetchOutcome primary = requestKlines(primaryBase, binancePair, interval, safeLimit, symbol, timeframe);
-        if (!primary.candles().isEmpty()) {
+        KlineFetchOutcome primary = requestKlinesWithRetries(
+                primaryBase, binancePair, interval, safeLimit, endTimeMs, symbol, timeframe);
+        if (!primary.candles().isEmpty() || (primary.providerReachable() && "EMPTY_SERIES".equals(primary.failureReason()))) {
             return primary;
         }
         if (!VISION_FALLBACK_URL.equalsIgnoreCase(primaryBase)) {
-            KlineFetchOutcome fallback = requestKlines(VISION_FALLBACK_URL, binancePair, interval, safeLimit, symbol, timeframe);
+            KlineFetchOutcome fallback = requestKlinesWithRetries(
+                    VISION_FALLBACK_URL, binancePair, interval, safeLimit, endTimeMs, symbol, timeframe);
             if (!fallback.candles().isEmpty() || fallback.providerReachable()) {
                 return fallback;
             }
@@ -118,26 +163,79 @@ public class BinanceRestClient {
         return primary;
     }
 
-    private KlineFetchOutcome requestKlines(
+    private KlineFetchOutcome requestKlinesWithRetries(
             String baseUrl,
             String binancePair,
             String interval,
             int limit,
+            Long endTimeMs,
             SymbolEntity symbol,
             Timeframe timeframe) {
-        String url = baseUrl + "/api/v3/klines?symbol="
-                + URLEncoder.encode(binancePair, StandardCharsets.UTF_8)
-                + "&interval=" + URLEncoder.encode(interval, StandardCharsets.UTF_8)
-                + "&limit=" + limit;
+        int maxRetries = Math.max(0, Math.min(properties.getMarketdata().getDeepBackfill().getBinanceMaxRetries(), 5));
+        long baseBackoffMs = Math.max(50L, properties.getMarketdata().getDeepBackfill().getBinanceRetryBackoffMs());
+        KlineFetchOutcome lastOutcome = new KlineFetchOutcome(List.of(), false, "UNKNOWN");
+
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            lastOutcome = requestKlinesOnce(baseUrl, binancePair, interval, limit, endTimeMs, symbol, timeframe);
+            if (!lastOutcome.candles().isEmpty() || lastOutcome.providerReachable()) {
+                return lastOutcome;
+            }
+            if ("INTERRUPTED".equals(lastOutcome.failureReason()) || isNonRetryableHttp(lastOutcome.failureReason())) {
+                return lastOutcome;
+            }
+            if (attempt < maxRetries) {
+                long jitter = ThreadLocalRandom.current().nextLong(50L, 250L);
+                long delayMs = Math.min(10_000L, (baseBackoffMs << attempt) + jitter);
+                try {
+                    sleeper.sleep(delayMs);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return new KlineFetchOutcome(List.of(), false, "INTERRUPTED");
+                }
+            }
+        }
+        return lastOutcome;
+    }
+
+    private static boolean isNonRetryableHttp(String reason) {
+        if (reason == null || !reason.startsWith("HTTP_")) {
+            return false;
+        }
+        try {
+            int code = Integer.parseInt(reason.substring(5));
+            return code >= 400 && code < 500 && code != 429 && code != 408;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    private KlineFetchOutcome requestKlinesOnce(
+            String baseUrl,
+            String binancePair,
+            String interval,
+            int limit,
+            Long endTimeMs,
+            SymbolEntity symbol,
+            Timeframe timeframe) {
+        StringBuilder url = new StringBuilder(baseUrl)
+                .append("/api/v3/klines?symbol=")
+                .append(URLEncoder.encode(binancePair, StandardCharsets.UTF_8))
+                .append("&interval=")
+                .append(URLEncoder.encode(interval, StandardCharsets.UTF_8))
+                .append("&limit=")
+                .append(limit);
+        if (endTimeMs != null && endTimeMs > 0L) {
+            url.append("&endTime=").append(endTimeMs);
+        }
         String host = extractHost(baseUrl);
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url.toString()))
                     .timeout(Duration.ofSeconds(15))
                     .header("Accept", "application/json")
                     .GET()
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpSender.send(request);
             if (response.statusCode() != 200) {
                 log.warn("Binance REST /api/v3/klines returned HTTP {} for {} {} ({})",
                         response.statusCode(), symbol.getSymbol(), timeframe.getCode(), host);
@@ -152,7 +250,7 @@ public class BinanceRestClient {
         } catch (Exception ex) {
             String reason = ex.getClass().getSimpleName();
             log.warn("Failed to fetch Binance klines for {} {} from {}: {} ({})",
-                    symbol.getSymbol(), timeframe.getCode(), host, reason, ex.getMessage(), ex);
+                    symbol.getSymbol(), timeframe.getCode(), host, reason, ex.getMessage());
             return new KlineFetchOutcome(List.of(), false, reason);
         }
     }

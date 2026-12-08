@@ -72,6 +72,21 @@ function flagsEqual(a: EnabledFlags | null, b: EnabledFlags): boolean {
   );
 }
 
+export interface IndicatorEngineSnapshot {
+  chartStyle: ChartStyle;
+  flags: EnabledFlags;
+  len: number;
+  firstTime: number | null;
+  prevBarTime: number | null;
+  prevBarClose: number | null;
+  lastTime: number | null;
+  displayCandles: Candle[];
+  closes: number[];
+  bundle: IndicatorSeriesBundle;
+  rsiPriorState: RsiPriorState | null;
+  macdState: MacdPriorState | null;
+}
+
 /**
  * Incremental indicator & Heikin-Ashi computation cache.
  *
@@ -114,6 +129,39 @@ export class IncrementalIndicatorEngine {
       fullRecomputes: this.fullRecomputes,
       incrementalUpdates: this.incrementalUpdates,
     };
+  }
+
+  exportSnapshot(): IndicatorEngineSnapshot | null {
+    if (!this.cachedStyle || !this.cachedFlags) return null;
+    return {
+      chartStyle: this.cachedStyle,
+      flags: { ...this.cachedFlags },
+      len: this.cachedLen,
+      firstTime: this.cachedFirstTime,
+      prevBarTime: this.cachedPrevBarTime,
+      prevBarClose: this.cachedPrevBarClose,
+      lastTime: this.cachedLastTime,
+      displayCandles: this.displayCandles,
+      closes: this.closes,
+      bundle: this.bundle,
+      rsiPriorState: this.rsiPriorState,
+      macdState: this.macdState,
+    };
+  }
+
+  adoptSnapshot(snapshot: IndicatorEngineSnapshot): void {
+    this.cachedStyle = snapshot.chartStyle;
+    this.cachedFlags = snapshot.flags;
+    this.cachedLen = snapshot.len;
+    this.cachedFirstTime = snapshot.firstTime;
+    this.cachedPrevBarTime = snapshot.prevBarTime;
+    this.cachedPrevBarClose = snapshot.prevBarClose;
+    this.cachedLastTime = snapshot.lastTime;
+    this.displayCandles = snapshot.displayCandles;
+    this.closes = snapshot.closes;
+    this.bundle = snapshot.bundle;
+    this.rsiPriorState = snapshot.rsiPriorState;
+    this.macdState = snapshot.macdState;
   }
 
   reset(): void {

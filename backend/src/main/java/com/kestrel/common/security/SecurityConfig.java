@@ -59,6 +59,8 @@ public class SecurityConfig {
                 "X-Kestrel-Quote-Age-Seconds",
                 "X-Kestrel-Cache",
                 "X-Kestrel-Backfill-Status",
+                "X-Kestrel-History-Limit",
+                "X-Kestrel-History-Limit-Bars",
                 "X-Kestrel-Auth-Reason"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);

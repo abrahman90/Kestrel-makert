@@ -81,6 +81,50 @@ public interface CandleReadRepository extends Repository<CandleEntity, CandleId>
             Pageable pageable);
 
     @Query("""
+            SELECT c FROM CandleEntity c
+            WHERE c.id.symbolId = :symbolId
+              AND c.id.timeframe = :timeframe
+              AND c.id.openTime >= :from
+              AND c.id.openTime <= :to
+            ORDER BY c.id.openTime DESC
+            """)
+    List<CandleEntity> findRangeDescendingBounded(
+            @Param("symbolId") Long symbolId,
+            @Param("timeframe") Timeframe timeframe,
+            @Param("from") Instant from,
+            @Param("to") Instant to,
+            Pageable pageable);
+
+    @Query("""
+            SELECT c.id.openTime FROM CandleEntity c
+            WHERE c.id.symbolId = :symbolId
+              AND c.id.timeframe = :timeframe
+            ORDER BY c.id.openTime DESC
+            """)
+    List<Instant> findOpenTimesDescending(
+            @Param("symbolId") Long symbolId,
+            @Param("timeframe") Timeframe timeframe,
+            Pageable pageable);
+
+    @Query("""
+            SELECT MIN(c.id.openTime) FROM CandleEntity c
+            WHERE c.id.symbolId = :symbolId
+              AND c.id.timeframe = :timeframe
+            """)
+    Optional<Instant> findOldestOpenTime(
+            @Param("symbolId") Long symbolId,
+            @Param("timeframe") Timeframe timeframe);
+
+    @Query("""
+            SELECT MAX(c.id.openTime) FROM CandleEntity c
+            WHERE c.id.symbolId = :symbolId
+              AND c.id.timeframe = :timeframe
+            """)
+    Optional<Instant> findNewestOpenTime(
+            @Param("symbolId") Long symbolId,
+            @Param("timeframe") Timeframe timeframe);
+
+    @Query("""
             SELECT COUNT(c) FROM CandleEntity c
             WHERE c.id.symbolId = :symbolId
               AND c.id.timeframe = :timeframe

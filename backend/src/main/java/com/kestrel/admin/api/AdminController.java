@@ -203,6 +203,14 @@ public class AdminController {
         }
     }
 
+    @GetMapping("/candle-history")
+    @Operation(summary = "Stored candle depth and deep-backfill status per symbol and timeframe")
+    public AdminCandleHistoryResponse candleHistory(
+            @RequestParam(value = "symbol", required = false) String symbol,
+            @RequestParam(value = "timeframe", required = false) String timeframe) {
+        return AdminCandleHistoryResponse.from(adminService.getCandleHistoryStatus(symbol, timeframe));
+    }
+
     @GetMapping("/audit-log")
     @Operation(summary = "Paginated admin audit trail (newest first)")
     public AdminAuditLogPageResponse auditLog(

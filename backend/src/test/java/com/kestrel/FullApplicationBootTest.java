@@ -2,6 +2,10 @@ package com.kestrel;
 
 import com.kestrel.admin.application.AdminService;
 import com.kestrel.alert.engine.AlertEvaluationService;
+import com.kestrel.chart.api.ChartController;
+import com.kestrel.chart.application.ChartQueryService;
+import com.kestrel.marketdata.collector.DeepHistoryBackfillService;
+import com.kestrel.marketdata.domain.CandleBackfillStateRepository;
 import com.kestrel.notification.application.AlertNotificationProcessor;
 import com.kestrel.notification.channel.EmailDispatcher;
 import com.kestrel.notification.kafka.AlertTriggeredKafkaConsumer;
@@ -114,6 +118,10 @@ class FullApplicationBootTest {
         assertThat(context.getBean(UserAccountService.class)).isNotNull();
         assertThat(context.getBean(MarketStreamService.class)).isNotNull();
         assertThat(context.getBean(AdminService.class)).isNotNull();
+        assertThat(context.getBean(ChartController.class)).isNotNull();
+        assertThat(context.getBean(ChartQueryService.class)).isNotNull();
+        assertThat(context.getBean(DeepHistoryBackfillService.class)).isNotNull();
+        assertThat(context.getBean(CandleBackfillStateRepository.class)).isNotNull();
 
         for (String listenerId : new String[]{
                 "kestrel-tick-normalization",

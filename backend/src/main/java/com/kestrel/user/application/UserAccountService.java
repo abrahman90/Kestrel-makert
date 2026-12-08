@@ -1,10 +1,12 @@
 package com.kestrel.user.application;
 
+import com.kestrel.common.config.KestrelProperties;
 import com.kestrel.common.exception.KestrelException;
 import com.kestrel.common.security.CurrentUser;
 import com.kestrel.common.security.SsrfUrlValidator;
 import com.kestrel.common.security.UserActiveChecker;
 import com.kestrel.common.util.Timeframe;
+import com.kestrel.common.util.UserPlan;
 import com.kestrel.user.domain.AccountStatus;
 import com.kestrel.user.domain.UserConnectedAccountEntity;
 import com.kestrel.user.domain.UserConnectedAccountRepository;
@@ -14,7 +16,8 @@ import com.kestrel.user.domain.UserRole;
 import com.kestrel.user.domain.UserSettingsEntity;
 import com.kestrel.user.domain.UserSettingsRepository;
 import jakarta.persistence.criteria.Predicate;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -34,7 +37,6 @@ import java.util.Set;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class UserAccountService implements UserActiveChecker {
 
     private static final Set<String> ALLOWED_BASE_CURRENCIES = Set.of("USD", "EUR", "GBP", "JPY");
@@ -51,6 +53,56 @@ public class UserAccountService implements UserActiveChecker {
     private final PasswordEncoder passwordEncoder;
     private final SsrfUrlValidator ssrfUrlValidator;
     private final AvatarStorage avatarStorage;
+    private final KestrelProperties properties;
+
+    @Autowired
+    public UserAccountService(
+            UserRepository userRepository,
+            UserSettingsRepository userSettingsRepository,
+            UserConnectedAccountRepository connectedAccountRepository,
+            CurrentUser currentUser,
+            PasswordEncoder passwordEncoder,
+            SsrfUrlValidator ssrfUrlValidator,
+            AvatarStorage avatarStorage,
+            ObjectProvider<KestrelProperties> propertiesProvider) {
+        this.userRepository = userRepository;
+        this.userSettingsRepository = userSettingsRepository;
+        this.connectedAccountRepository = connectedAccountRepository;
+        this.currentUser = currentUser;
+        this.passwordEncoder = passwordEncoder;
+        this.ssrfUrlValidator = ssrfUrlValidator;
+        this.avatarStorage = avatarStorage;
+        this.properties = propertiesProvider != null
+                ? propertiesProvider.getIfAvailable(KestrelProperties::new)
+                : new KestrelProperties();
+    }
+
+    public UserAccountService(
+            UserRepository userRepository,
+            UserSettingsRepository userSettingsRepository,
+            UserConnectedAccountRepository connectedAccountRepository,
+            CurrentUser currentUser,
+            PasswordEncoder passwordEncoder,
+            SsrfUrlValidator ssrfUrlValidator,
+            AvatarStorage avatarStorage) {
+        this(userRepository, userSettingsRepository, connectedAccountRepository, currentUser,
+                passwordEncoder, ssrfUrlValidator, avatarStorage, null);
+    }
+
+    @Transactional(readOnly = true)
+    public UserPlan resolvePlan(UUID userId) {
+        if (userId == null) {
+            return UserPlan.FREE;
+        }
+        return userRepository.findById(userId)
+                .map(u -> u.getPlanTier() != null ? u.getPlanTier() : UserPlan.FREE)
+                .orElse(UserPlan.FREE);
+    }
+
+    @Transactional(readOnly = true)
+    public int resolveMaxHistoryBars(UUID userId) {
+        return properties.getPlans().maxHistoryBarsFor(resolvePlan(userId));
+    }
 
     public record UserPageView(
             List<UserAccountSnapshot> items,
@@ -641,6 +693,8 @@ public class UserAccountService implements UserActiveChecker {
     }
 
     private UserAccountSnapshot toSnapshot(UserEntity user) {
+        UserPlan plan = user.getPlanTier() != null ? user.getPlanTier() : UserPlan.FREE;
+        int maxHistoryBars = properties.getPlans().maxHistoryBarsFor(plan);
         return new UserAccountSnapshot(
                 user.getId(),
                 user.getEmail(),
@@ -652,7 +706,9 @@ public class UserAccountService implements UserActiveChecker {
                 AvatarService.buildAvatarUrl(user),
                 user.getAvatarVersion(),
                 user.getAccountStatus().name(),
-                user.isEmailVerified()
+                user.isEmailVerified(),
+                plan.name(),
+                maxHistoryBars
         );
     }
 

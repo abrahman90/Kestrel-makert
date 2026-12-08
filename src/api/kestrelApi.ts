@@ -49,6 +49,8 @@ export interface AuthUserDto {
   avatarVersion?: number;
   accountStatus?: string;
   emailVerified?: boolean;
+  planTier?: 'FREE' | 'PRO' | string;
+  maxHistoryBars?: number;
 }
 
 export interface RegistrationPendingResponse {
@@ -216,10 +218,33 @@ export interface AdminStatsDto {
   } | null;
 }
 
+export interface AdminCandleHistorySeriesDto {
+  symbol: string;
+  timeframe: string;
+  storedBars: number;
+  targetBars: number;
+  providerDepthBars: number;
+  provider: string;
+  status: string;
+  oldestOpenTime: string | null;
+  newestOpenTime: string | null;
+  lastError: string | null;
+  updatedAt: string | null;
+}
+
+export interface AdminCandleHistoryDto {
+  totalSeries: number;
+  totalStoredBars: number;
+  series: AdminCandleHistorySeriesDto[];
+}
+
 export interface CandlesResponseWithMeta {
   candles: Candle[];
   cacheHeader: 'HIT' | 'MISS' | 'NONE';
   backfillStatus: 'NONE' | 'PENDING' | 'REFRESHING';
+  rawBackfillStatus?: 'NONE' | 'PENDING' | 'PARTIAL' | 'REFRESHING' | 'UNAVAILABLE';
+  historyLimitReached?: boolean;
+  historyLimitBars?: number;
   stale: boolean;
   dataSource?: string;
   quoteAgeSeconds?: number;
@@ -904,9 +929,30 @@ export const kestrelApi = {
       );
       const raw = meta.data;
       const cacheHeader = normalizeCacheHeader(meta.headers.get('X-Kestrel-Cache'));
-      const backfillStatus = normalizeBackfillStatus(meta.headers.get('X-Kestrel-Backfill-Status'));
+      const rawBackfillHeader = (meta.headers.get('X-Kestrel-Backfill-Status') || 'NONE')
+        .trim()
+        .toUpperCase();
+      const rawBackfillStatus: CandlesResponseWithMeta['rawBackfillStatus'] =
+        rawBackfillHeader === 'PENDING' ||
+        rawBackfillHeader === 'PARTIAL' ||
+        rawBackfillHeader === 'REFRESHING' ||
+        rawBackfillHeader === 'UNAVAILABLE'
+          ? rawBackfillHeader
+          : 'NONE';
+      const backfillStatus = normalizeBackfillStatus(
+        rawBackfillStatus === 'PARTIAL' ? 'REFRESHING' : rawBackfillHeader
+      );
+      const historyLimitReached =
+        meta.headers.get('X-Kestrel-History-Limit')?.trim().toLowerCase() === 'reached';
+      const rawLimitBars = meta.headers.get('X-Kestrel-History-Limit-Bars');
+      const historyLimitBars =
+        rawLimitBars !== null && Number.isFinite(Number(rawLimitBars)) && Number(rawLimitBars) > 0
+          ? Number(rawLimitBars)
+          : undefined;
       const dataSourceHeader = meta.headers.get('X-Kestrel-Data-Source') || undefined;
-      const staleHeader = meta.headers.get('X-Kestrel-Stale')?.toLowerCase() === 'true';
+      const staleHeader =
+        meta.headers.get('X-Kestrel-Data-Stale')?.toLowerCase() === 'true' ||
+        meta.headers.get('X-Kestrel-Stale')?.toLowerCase() === 'true';
       const rawAge = meta.headers.get('X-Kestrel-Quote-Age-Seconds');
       const quoteAgeSeconds =
         rawAge !== null && Number.isFinite(Number(rawAge)) ? Number(rawAge) : undefined;
@@ -952,6 +998,9 @@ export const kestrelApi = {
         candles,
         cacheHeader,
         backfillStatus,
+        rawBackfillStatus,
+        historyLimitReached,
+        historyLimitBars,
         stale,
         dataSource: dataSourceHeader ?? lastCandle?.dataSource,
         quoteAgeSeconds: quoteAgeSeconds ?? (lastCandle?.quoteAgeSeconds ?? undefined),
@@ -1404,6 +1453,14 @@ export const kestrelApi = {
   // --- Admin Operations (ROLE_ADMIN) ---
   getAdminStats(): Promise<AdminStatsDto> {
     return apiRequest<AdminStatsDto>('/admin/stats');
+  },
+
+  getAdminCandleHistory(params: { symbol?: string; timeframe?: string } = {}): Promise<AdminCandleHistoryDto> {
+    const qs = new URLSearchParams();
+    if (params.symbol) qs.set('symbol', params.symbol);
+    if (params.timeframe) qs.set('timeframe', params.timeframe);
+    const query = qs.toString();
+    return apiRequest<AdminCandleHistoryDto>(`/admin/candle-history${query ? `?${query}` : ''}`);
   },
 
   getAdminChartAnalytics(params: {

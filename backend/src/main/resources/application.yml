@@ -173,6 +173,19 @@ kestrel:
     collector-enabled: ${MARKETDATA_COLLECTOR_ENABLED:true}
     retention-days-1m: ${CANDLE_1M_RETENTION_DAYS:90}
     retention-cleanup-interval-ms: 21600000
+    deep-backfill:
+      enabled: ${MARKETDATA_DEEP_BACKFILL_ENABLED:true}
+      binance-enabled: ${MARKETDATA_DEEP_BACKFILL_BINANCE_ENABLED:true}
+      twelve-data-enabled: ${MARKETDATA_DEEP_BACKFILL_TWELVE_DATA_ENABLED:false}
+      biquote-enabled: ${MARKETDATA_DEEP_BACKFILL_BIQUOTE_ENABLED:false}
+      target-bars: ${MARKETDATA_DEEP_BACKFILL_TARGET_BARS:5000}
+      max-requests-per-minute: ${MARKETDATA_DEEP_BACKFILL_MAX_RPM:20}
+      max-kafka-lag: ${MARKETDATA_DEEP_BACKFILL_MAX_KAFKA_LAG:5000}
+      max-pool-usage-ratio: ${MARKETDATA_DEEP_BACKFILL_MAX_POOL_USAGE:0.70}
+      pause-check-delay-ms: ${MARKETDATA_DEEP_BACKFILL_PAUSE_MS:2000}
+      page-delay-ms: ${MARKETDATA_DEEP_BACKFILL_PAGE_DELAY_MS:1500}
+      binance-max-retries: ${BINANCE_BACKFILL_MAX_RETRIES:3}
+      binance-retry-backoff-ms: ${BINANCE_BACKFILL_RETRY_BACKOFF_MS:750}
     simulated:
       tick-interval-ms: ${MARKETDATA_SIMULATED_TICK_INTERVAL_MS:1200}
       backfill-candle-count: ${MARKETDATA_BACKFILL_CANDLE_COUNT:250}
@@ -424,3 +437,9 @@ kestrel:
     retention-cleanup-interval-ms: ${CHART_ANALYTICS_RETENTION_CLEANUP_MS:21600000}
     max-events-per-batch: ${CHART_ANALYTICS_MAX_EVENTS_PER_BATCH:50}
     max-distinct-build-versions: ${CHART_ANALYTICS_MAX_BUILD_VERSIONS:50}
+
+  plans:
+    free:
+      max-history-bars: ${KESTREL_PLAN_FREE_MAX_HISTORY_BARS:5000}
+    pro:
+      max-history-bars: ${KESTREL_PLAN_PRO_MAX_HISTORY_BARS:20000}

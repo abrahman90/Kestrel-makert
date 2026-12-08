@@ -394,11 +394,11 @@ class ChartAnalyticsTest {
         ObjectProvider<MeterRegistry> registryProvider = mock(ObjectProvider.class);
         when(registryProvider.getIfAvailable(any())).thenReturn(registry);
 
-        when(queryService.getCandlesWithMetadata(eq("GBP/JPY"), eq(Timeframe.M15), any(), any(), any(), anyInt()))
+        when(queryService.getCandlesWithMetadata(eq("GBP/JPY"), eq(Timeframe.M15), any(), any(), any(), anyInt(), anyInt()))
                 .thenReturn(new CandleSeriesResult(
                         List.of(new CandleView(1765030000L, 208.1, 208.4, 208.0, 208.3, 120.0)),
                         false, "biquote", 2L, true, "NONE"));
-        when(queryService.getCandlesWithMetadata(eq("NEW/USD"), eq(Timeframe.M1), any(), any(), any(), anyInt()))
+        when(queryService.getCandlesWithMetadata(eq("NEW/USD"), eq(Timeframe.M1), any(), any(), any(), anyInt(), anyInt()))
                 .thenReturn(new CandleSeriesResult(List.of(), false, "biquote", null, false, "PENDING"));
 
         ChartController controller = new ChartController(queryService, registryProvider);

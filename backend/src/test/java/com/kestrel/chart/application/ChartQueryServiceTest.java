@@ -115,8 +115,8 @@ class ChartQueryServiceTest {
         List<CandleView> page = List.of(
                 new CandleView(1_764_899_940L, 95100.0, 95120.0, 95090.0, 95110.0, 12.0)
         );
-        when(marketDataQueryService.getCandles("BTC/USD", Timeframe.M1, null, null, before, 500))
-                .thenReturn(page);
+        when(marketDataQueryService.getCandlesWithinPlanLimit("BTC/USD", Timeframe.M1, null, null, before, 500, 5000))
+                .thenReturn(new MarketDataQueryService.BoundedCandleQueryResult(page, false, 5000, null));
         when(liveHistorical.expectedSourceForSymbol("BTC/USD")).thenReturn("binance");
         when(marketDataQueryService.hasFreshLiveQuote("BTC/USD", Timeframe.M1)).thenReturn(true);
         when(marketDataQueryService.computeQuoteAgeSeconds("BTC/USD", page)).thenReturn(3L);

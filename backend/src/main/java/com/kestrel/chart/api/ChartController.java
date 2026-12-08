@@ -2,9 +2,14 @@ package com.kestrel.chart.api;
 
 import com.kestrel.chart.application.CandleSeriesResult;
 import com.kestrel.chart.application.ChartQueryService;
+import com.kestrel.common.config.KestrelProperties;
 import com.kestrel.common.exception.KestrelException;
+import com.kestrel.common.security.AuthenticatedUser;
+import com.kestrel.common.security.CurrentUser;
 import com.kestrel.common.util.Timeframe;
+import com.kestrel.common.util.UserPlan;
 import com.kestrel.marketdata.application.CandleView;
+import com.kestrel.user.application.UserAccountService;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -21,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @RestController
@@ -30,24 +36,40 @@ public class ChartController {
 
     private final ChartQueryService chartQueryService;
     private final MeterRegistry meterRegistry;
+    private final CurrentUser currentUser;
+    private final UserAccountService userAccountService;
+    private final KestrelProperties properties;
 
     @Autowired
     public ChartController(
             ChartQueryService chartQueryService,
-            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<CurrentUser> currentUserProvider,
+            ObjectProvider<UserAccountService> userAccountServiceProvider,
+            ObjectProvider<KestrelProperties> propertiesProvider) {
         this.chartQueryService = chartQueryService;
         this.meterRegistry = meterRegistryProvider != null
                 ? meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new)
                 : new SimpleMeterRegistry();
+        this.currentUser = currentUserProvider != null ? currentUserProvider.getIfAvailable() : null;
+        this.userAccountService = userAccountServiceProvider != null ? userAccountServiceProvider.getIfAvailable() : null;
+        this.properties = propertiesProvider != null
+                ? propertiesProvider.getIfAvailable(KestrelProperties::new)
+                : new KestrelProperties();
+    }
+
+    public ChartController(
+            ChartQueryService chartQueryService,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(chartQueryService, meterRegistryProvider, null, null, null);
     }
 
     public ChartController(ChartQueryService chartQueryService) {
-        this.chartQueryService = chartQueryService;
-        this.meterRegistry = new SimpleMeterRegistry();
+        this(chartQueryService, null, null, null, null);
     }
 
     @GetMapping
-    @Operation(summary = "Fetch OHLCV candles ascending by UTC epoch-second time (supports before-cursor pagination & compact [t,o,h,l,c,v] arrays, limit up to 5000)")
+    @Operation(summary = "Fetch OHLCV candles ascending by UTC epoch-second time (supports before-cursor pagination & compact [t,o,h,l,c,v] arrays, server-enforced plan history depth)")
     public ResponseEntity<?> getCandles(
             @RequestParam(name = "symbol") String symbol,
             @RequestParam(name = "timeframe", required = false) String timeframe,
@@ -66,8 +88,9 @@ public class ChartController {
             throw KestrelException.badRequest("INVALID_FORMAT", "format must be 'full' or 'compact'");
         }
 
+        int maxHistoryBars = resolveCallerMaxHistoryBars();
         CandleSeriesResult result = chartQueryService.getCandlesWithMetadata(
-                symbol, parsedTf, from, to, before, limit);
+                symbol, parsedTf, from, to, before, limit, maxHistoryBars);
 
         String tfCode = parsedTf.getCode();
         Counter.builder("kestrel.candles.cache")
@@ -89,7 +112,11 @@ public class ChartController {
         ResponseEntity.BodyBuilder response = ResponseEntity.ok()
                 .header("X-Kestrel-Data-Stale", Boolean.toString(result.stale()))
                 .header("X-Kestrel-Cache", result.cacheHit() ? "HIT" : "MISS")
-                .header("X-Kestrel-Backfill-Status", result.backfillStatus() != null ? result.backfillStatus() : "NONE");
+                .header("X-Kestrel-Backfill-Status", result.backfillStatus() != null ? result.backfillStatus() : "NONE")
+                .header("X-Kestrel-History-Limit-Bars", Integer.toString(result.historyLimitBars()));
+        if (result.historyLimitReached()) {
+            response.header("X-Kestrel-History-Limit", "reached");
+        }
         if (result.dataSource() != null) {
             response.header("X-Kestrel-Data-Source", result.dataSource());
         }
@@ -130,6 +157,20 @@ public class ChartController {
                 .record(estimatedBytes);
 
         return built;
+    }
+
+    private int resolveCallerMaxHistoryBars() {
+        int freeLimit = properties != null
+                ? properties.getPlans().maxHistoryBarsFor(UserPlan.FREE)
+                : 5000;
+        if (currentUser == null || userAccountService == null) {
+            return freeLimit;
+        }
+        Optional<AuthenticatedUser> caller = currentUser.optional();
+        if (caller.isEmpty()) {
+            return freeLimit;
+        }
+        return userAccountService.resolveMaxHistoryBars(caller.get().id());
     }
 
     private static Object[] toCompactRow(CandleView c) {

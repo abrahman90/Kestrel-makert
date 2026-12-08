@@ -14,7 +14,9 @@ public record UserProfileResponse(
         boolean enabled,
         Instant createdAt,
         String avatarUrl,
-        long avatarVersion
+        long avatarVersion,
+        String planTier,
+        int maxHistoryBars
 ) {
     public static UserProfileResponse from(UserAccountSnapshot snapshot) {
         return new UserProfileResponse(
@@ -26,7 +28,9 @@ public record UserProfileResponse(
                 snapshot.enabled(),
                 snapshot.createdAt(),
                 snapshot.avatarUrl(),
-                snapshot.avatarVersion()
+                snapshot.avatarVersion(),
+                snapshot.planTier() != null ? snapshot.planTier() : "FREE",
+                snapshot.maxHistoryBars() > 0 ? snapshot.maxHistoryBars() : 5000
         );
     }
 }

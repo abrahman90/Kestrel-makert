@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * Result of a historical candle query, carrying provenance, staleness, cache hit,
- * and background-backfill metadata for HTTP response headers.
+ * background-backfill metadata, and server-enforced plan history limit metadata.
  */
 public record CandleSeriesResult(
         List<CandleView> candles,
@@ -14,13 +14,25 @@ public record CandleSeriesResult(
         String dataSource,
         Long quoteAgeSeconds,
         boolean cacheHit,
-        String backfillStatus
+        String backfillStatus,
+        boolean historyLimitReached,
+        int historyLimitBars
 ) {
     public CandleSeriesResult(
             List<CandleView> candles,
             boolean stale,
             String dataSource,
             Long quoteAgeSeconds) {
-        this(candles, stale, dataSource, quoteAgeSeconds, false, "NONE");
+        this(candles, stale, dataSource, quoteAgeSeconds, false, "NONE", false, 5000);
+    }
+
+    public CandleSeriesResult(
+            List<CandleView> candles,
+            boolean stale,
+            String dataSource,
+            Long quoteAgeSeconds,
+            boolean cacheHit,
+            String backfillStatus) {
+        this(candles, stale, dataSource, quoteAgeSeconds, cacheHit, backfillStatus, false, 5000);
     }
 }

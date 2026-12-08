@@ -1,5 +1,6 @@
 package com.kestrel.user.domain;
 
+import com.kestrel.common.util.UserPlan;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -47,6 +48,11 @@ public class UserEntity {
     @Column(name = "role", nullable = false, length = 20)
     @Builder.Default
     private UserRole role = UserRole.USER;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "plan_tier", nullable = false, length = 16)
+    @Builder.Default
+    private UserPlan planTier = UserPlan.FREE;
 
     @Column(name = "enabled", nullable = false)
     @Builder.Default

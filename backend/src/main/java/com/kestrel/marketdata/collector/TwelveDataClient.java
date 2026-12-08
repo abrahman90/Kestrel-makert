@@ -455,6 +455,14 @@ public class TwelveDataClient implements MarketDataQuoteClient {
     }
 
     public CandleFetchOutcome fetchCandlesWithOutcome(SymbolEntity symbol, Timeframe timeframe, int limit) {
+        return fetchCandlesBeforeWithOutcome(symbol, timeframe, limit, null);
+    }
+
+    public CandleFetchOutcome fetchCandlesBeforeWithOutcome(
+            SymbolEntity symbol,
+            Timeframe timeframe,
+            int limit,
+            Instant endDateUtc) {
         if (!isConfigured() || symbol == null || timeframe == null) {
             return new CandleFetchOutcome(List.of(), false, "NOT_CONFIGURED", 0, ErrorCategory.CONFIG_ERROR, null);
         }
@@ -466,13 +474,25 @@ public class TwelveDataClient implements MarketDataQuoteClient {
 
         String tdSymbol = mapToProviderSymbol(normalized);
         String interval = toTwelveDataInterval(timeframe);
-        int outputSize = Math.max(10, Math.min(limit, 500));
+        int maxAllowed = endDateUtc != null ? 1000 : 500;
+        int outputSize = Math.max(10, Math.min(limit, maxAllowed));
         String baseUrl = trimTrailingSlash(properties.getMarketdata().getTwelveData().getBaseUrl());
-        URI uri = URI.create(baseUrl + "/time_series?symbol="
-                + URLEncoder.encode(tdSymbol, StandardCharsets.UTF_8)
-                + "&interval=" + URLEncoder.encode(interval, StandardCharsets.UTF_8)
-                + "&outputsize=" + outputSize
-                + "&timezone=UTC&order=asc");
+        StringBuilder uriBuilder = new StringBuilder(baseUrl)
+                .append("/time_series?symbol=")
+                .append(URLEncoder.encode(tdSymbol, StandardCharsets.UTF_8))
+                .append("&interval=")
+                .append(URLEncoder.encode(interval, StandardCharsets.UTF_8))
+                .append("&outputsize=")
+                .append(outputSize)
+                .append("&timezone=UTC&order=asc");
+        if (endDateUtc != null) {
+            String formattedEnd = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                    .withZone(ZoneOffset.UTC)
+                    .format(endDateUtc);
+            uriBuilder.append("&end_date=")
+                    .append(URLEncoder.encode(formattedEnd, StandardCharsets.UTF_8));
+        }
+        URI uri = URI.create(uriBuilder.toString());
 
         HttpCallResult call = executeWithRetry("/time_series", uri, 1, normalized);
         if (!call.ok()) {

@@ -283,6 +283,13 @@ public class AdminService {
     }
 
     @Transactional(readOnly = true)
+    public List<MarketDataAdminService.CandleHistorySeriesView> getCandleHistoryStatus(
+            String symbol,
+            String timeframe) {
+        return marketDataAdminService.getCandleHistoryStatus(symbol, timeframe);
+    }
+
+    @Transactional(readOnly = true)
     public AdminAuditLogPageView listAuditLog(int page, int size) {
         return auditService.list(page, size);
     }

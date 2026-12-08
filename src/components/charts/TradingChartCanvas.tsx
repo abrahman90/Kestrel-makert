@@ -19,7 +19,9 @@ import {
 } from '../../data/drawingToolsCatalog';
 import { getDefaultConfigForTool } from '../../data/drawingTemplatesCatalog';
 import { formatPrice } from '../../utils/indicators';
-import { IncrementalIndicatorEngine } from '../../utils/incrementalIndicators';
+import { IncrementalIndicatorEngine, IndicatorSeriesBundle } from '../../utils/incrementalIndicators';
+import { createIndicatorComputeClient, IndicatorComputeClient } from '../../utils/indicatorWorkerClient';
+import type { HistoryEndState } from '../../utils/chartCandleCache';
 import type { ChartLiveSeriesStore } from '../../utils/chartLiveSeriesStore';
 import { resolveUnifiedMarketStatus, UnifiedStatusTone } from '../../utils/marketFreshness';
 import {
@@ -210,6 +212,8 @@ interface TradingChartCanvasProps {
   onRequestOlderHistory?: () => void;
   loadingOlderHistory?: boolean;
   hasMoreHistory?: boolean;
+  historyEndState?: HistoryEndState;
+  historyLimitBars?: number;
   alerts?: PriceAlert[];
   onCreateAlertAtPrice?: (price: number) => void;
   onDrawHorizontalAtPrice?: (price: number) => void;
@@ -321,6 +325,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   onRequestOlderHistory,
   loadingOlderHistory = false,
   hasMoreHistory = true,
+  historyEndState = 'more',
+  historyLimitBars = 5000,
   alerts = [],
   onCreateAlertAtPrice,
   onDrawHorizontalAtPrice,
@@ -949,11 +955,62 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     return () => ro.disconnect();
   }, []);
 
-  // B6: Incremental indicator & Heikin-Ashi cache (O(1)/O(period) on last-bar updates)
+  // B6 + Phase 5: Incremental indicator & Heikin-Ashi cache (O(1) on last-bar live ticks)
+  // + Vite-bundled Web Worker off-critical-path recompute for large (>1000 bar) prepended series
   const indicatorEngineRef = useRef<IncrementalIndicatorEngine | null>(null);
   if (!indicatorEngineRef.current) {
     indicatorEngineRef.current = new IncrementalIndicatorEngine();
   }
+  const indicatorWorkerClientRef = useRef<IndicatorComputeClient | null>(null);
+  if (!indicatorWorkerClientRef.current) {
+    indicatorWorkerClientRef.current = createIndicatorComputeClient();
+  }
+  useEffect(() => {
+    return () => {
+      indicatorWorkerClientRef.current?.dispose();
+    };
+  }, []);
+
+  const [asyncIndicators, setAsyncIndicators] = useState<{
+    candles: Candle[];
+    chartStyle: ChartStyle;
+    indicators: IndicatorConfig[];
+    displayCandles: Candle[];
+    indicatorSeries: IndicatorSeriesBundle;
+  } | null>(null);
+
+  const shouldOffloadIndicators =
+    candles.length > 1000 &&
+    indicatorWorkerClientRef.current.shouldUseWorker(candles.length) &&
+    !(
+      asyncIndicators &&
+      asyncIndicators.candles === candles &&
+      asyncIndicators.chartStyle === chartStyle &&
+      asyncIndicators.indicators === indicators
+    );
+
+  useEffect(() => {
+    if (!shouldOffloadIndicators) return;
+    let cancelled = false;
+    const client = indicatorWorkerClientRef.current!;
+    void client.computeAsync(candles, chartStyle, indicators).then((out) => {
+      if (cancelled) return;
+      if (out.snapshot) {
+        indicatorEngineRef.current?.adoptSnapshot(out.snapshot);
+      }
+      setAsyncIndicators({
+        candles,
+        chartStyle,
+        indicators,
+        displayCandles: out.displayCandles,
+        indicatorSeries: out.indicatorSeries,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldOffloadIndicators, candles, chartStyle, indicators]);
+
   const imperativeDrawRef = useRef<((frameCandles?: Candle[]) => void) | null>(null);
   const ohlcOpenRef = useRef<HTMLSpanElement | null>(null);
   const ohlcHighRef = useRef<HTMLSpanElement | null>(null);
@@ -962,10 +1019,62 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const ohlcDeltaRef = useRef<HTMLSpanElement | null>(null);
   const ohlcVolRef = useRef<HTMLSpanElement | null>(null);
 
-  const { displayCandles, indicatorSeries } = useMemo(
-    () => indicatorEngineRef.current!.compute(candles, chartStyle, indicators),
-    [candles, chartStyle, indicators]
-  );
+  const { displayCandles, indicatorSeries } = useMemo(() => {
+    if (
+      asyncIndicators &&
+      asyncIndicators.candles === candles &&
+      asyncIndicators.chartStyle === chartStyle &&
+      asyncIndicators.indicators === indicators
+    ) {
+      return {
+        displayCandles: asyncIndicators.displayCandles,
+        indicatorSeries: asyncIndicators.indicatorSeries,
+      };
+    }
+    if (shouldOffloadIndicators) {
+      // Keep rendering immediately on the critical path while the Web Worker computes off-thread;
+      // pad any previous aligned series so overlays don't flicker during the ~2ms worker roundtrip.
+      const prev = asyncIndicators;
+      const padLen =
+        prev &&
+        prev.chartStyle === chartStyle &&
+        prev.indicators === indicators &&
+        candles.length > prev.displayCandles.length
+          ? candles.length - prev.displayCandles.length
+          : 0;
+      const padArr = (arr: (number | null)[] | null | undefined): (number | null)[] | null => {
+        if (!arr || padLen <= 0) return null;
+        return [...new Array<null>(padLen).fill(null), ...arr];
+      };
+      return {
+        displayCandles: candles,
+        indicatorSeries: {
+          ema20: padArr(prev?.indicatorSeries.ema20),
+          ema50: padArr(prev?.indicatorSeries.ema50),
+          sma200: padArr(prev?.indicatorSeries.sma200),
+          bb:
+            prev?.indicatorSeries.bb && padLen > 0
+              ? {
+                  upper: padArr(prev.indicatorSeries.bb.upper) ?? [],
+                  middle: padArr(prev.indicatorSeries.bb.middle) ?? [],
+                  lower: padArr(prev.indicatorSeries.bb.lower) ?? [],
+                }
+              : null,
+          rsi: padArr(prev?.indicatorSeries.rsi),
+          macd:
+            prev?.indicatorSeries.macd && padLen > 0
+              ? {
+                  macd: padArr(prev.indicatorSeries.macd.macd) ?? [],
+                  signal: padArr(prev.indicatorSeries.macd.signal) ?? [],
+                  histogram: padArr(prev.indicatorSeries.macd.histogram) ?? [],
+                }
+              : null,
+          volumeEnabled: indicators.some((ind) => ind.id === 'volume' && ind.enabled),
+        },
+      };
+    }
+    return indicatorEngineRef.current!.compute(candles, chartStyle, indicators);
+  }, [candles, chartStyle, indicators, asyncIndicators, shouldOffloadIndicators]);
 
   // Continuous Viewport Window (supports right whitespace past latest candle and smooth sub-bar panning)
   const totalBars = displayCandles.length;
@@ -975,11 +1084,11 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const endIndex = Math.min(totalBars, Math.ceil(viewEnd));
   const actualCount = Math.max(1, visibleCount);
 
-  // Lazy history: request older candles when user scrolls near the oldest loaded candle
+  // Lazy history: prefetch next page when viewport is within ~150 bars of the left edge
   useEffect(() => {
     if (
       totalBars > 0 &&
-      viewStart <= 18 &&
+      viewStart <= 150 &&
       !loadingOlderHistory &&
       hasMoreHistory &&
       onRequestOlderHistory
@@ -6816,14 +6925,58 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         />
       )}
 
-      {/* Left-edge loader overlay while lazy-fetching older candle history */}
-      {loadingOlderHistory && (
-        <KestrelLoader
-          variant="overlay"
-          size="sm"
-          position="left"
-          label="Loading older candles..."
-        />
+      {/* Left-edge non-blocking history status indicators (loading / plan limit / exhausted) */}
+      {(loadingOlderHistory || historyEndState === 'backfill_pending') && viewStart <= 180 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none absolute left-3 bottom-10 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium shadow-xs ${
+            isLightChart
+              ? 'bg-white/92 border-[#CBD5E1] text-[#334155]'
+              : 'bg-[var(--bg-surface)]/92 border-[var(--border-subtle)] text-[var(--text-secondary)]'
+          }`}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#2962FF] animate-pulse" />
+          Loading older history...
+        </div>
+      )}
+
+      {!loadingOlderHistory && historyEndState === 'plan_limit' && totalBars > 0 && viewStart <= 25 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`absolute left-3 bottom-10 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded border text-[11px] shadow-sm ${
+            isLightChart
+              ? 'bg-white/95 border-[#CBD5E1] text-[#131722]'
+              : 'bg-[var(--bg-surface)]/95 border-[var(--border-strong)] text-[var(--text-primary)]'
+          }`}
+        >
+          <span className="text-[var(--text-secondary)]">
+            History limit reached ({historyLimitBars.toLocaleString()} bars). Upgrade to see more.
+          </span>
+          <button
+            type="button"
+            disabled
+            title="Pro plan upgrades coming soon"
+            className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#2962FF]/15 text-[#2962FF] border border-[#2962FF]/30 opacity-65 cursor-not-allowed"
+          >
+            Upgrade
+          </button>
+        </div>
+      )}
+
+      {!loadingOlderHistory && historyEndState === 'exhausted' && totalBars > 0 && viewStart <= 25 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none absolute left-3 bottom-10 z-20 px-2.5 py-1 rounded border text-[11px] shadow-xs ${
+            isLightChart
+              ? 'bg-white/90 border-[#CBD5E1] text-[#475569]'
+              : 'bg-[var(--bg-surface)]/90 border-[var(--border-subtle)] text-[var(--text-muted)]'
+          }`}
+        >
+          No more history available
+        </div>
       )}
 
       {/* Scroll to Latest Candle button when latest bar is scrolled out of view */}

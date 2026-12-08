@@ -143,9 +143,9 @@ class CandleBackfillAndCacheTest {
         }
 
         ChartQueryService chartQueryService = mock(ChartQueryService.class);
-        when(chartQueryService.getCandlesWithMetadata("BTC/USD", Timeframe.M1, null, null, null, 500))
+        when(chartQueryService.getCandlesWithMetadata("BTC/USD", Timeframe.M1, null, null, null, 500, 5000))
                 .thenReturn(new CandleSeriesResult(bars, false, "binance", 1L, true, "NONE"));
-        when(chartQueryService.getCandlesWithMetadata("BTC/USD", Timeframe.M1, null, null, 1_764_900_000L, 500))
+        when(chartQueryService.getCandlesWithMetadata("BTC/USD", Timeframe.M1, null, null, 1_764_900_000L, 500, 5000))
                 .thenReturn(new CandleSeriesResult(bars, false, "binance", 1L, false, "NONE"));
 
         ChartController controller = new ChartController(chartQueryService);

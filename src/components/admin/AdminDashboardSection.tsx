@@ -10,7 +10,12 @@ import {
   Users,
   Wifi,
 } from 'lucide-react';
-import { AdminStatsDto, kestrelApi, KestrelApiError } from '../../api/kestrelApi';
+import {
+  AdminCandleHistoryDto,
+  AdminStatsDto,
+  kestrelApi,
+  KestrelApiError,
+} from '../../api/kestrelApi';
 import { usePlatform } from '../../context/PlatformContext';
 import { Button, Panel } from '../ui/DesignSystem';
 import { KestrelLoader } from '../ui/KestrelLoader';
@@ -26,6 +31,8 @@ function formatInstant(iso?: string | null): string {
 export function AdminDashboardSection() {
   const { pushToast } = usePlatform();
   const [stats, setStats] = useState<AdminStatsDto | null>(null);
+  const [candleHistory, setCandleHistory] = useState<AdminCandleHistoryDto | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncingNews, setSyncingNews] = useState(false);
@@ -34,8 +41,14 @@ export function AdminDashboardSection() {
     setLoading(true);
     setError(null);
     try {
-      const data = await kestrelApi.getAdminStats();
+      const [data, history] = await Promise.all([
+        kestrelApi.getAdminStats(),
+        kestrelApi.getAdminCandleHistory().catch(() => null),
+      ]);
       setStats(data);
+      if (history) {
+        setCandleHistory(history);
+      }
     } catch (err) {
       setError(err instanceof KestrelApiError ? err.message : 'Failed to load admin statistics');
     } finally {
@@ -362,6 +375,95 @@ export function AdminDashboardSection() {
           )}
         </Panel>
       </div>
+
+      {/* Stored Candle Depth & Deep Backfill Status per Symbol / Timeframe */}
+      <Panel className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+          <h2 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2">
+            <Database className="w-3.5 h-3.5 text-[#089981]" />
+            Candle History Depth &amp; Backfill Status
+            {candleHistory && (
+              <span className="text-[10px] font-mono font-normal text-[var(--text-muted)]">
+                ({candleHistory.totalSeries} series · {candleHistory.totalStoredBars.toLocaleString()} bars)
+              </span>
+            )}
+          </h2>
+          <input
+            type="text"
+            value={historyFilter}
+            onChange={(e) => setHistoryFilter(e.target.value)}
+            placeholder="Filter symbol / tf…"
+            className="h-7 px-2.5 text-xs rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#2962FF]"
+          />
+        </div>
+        {!candleHistory || candleHistory.series.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">No per-series candle history reported yet.</p>
+        ) : (
+          <div className="overflow-x-auto max-h-72 overflow-y-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="text-[10px] uppercase text-[var(--text-muted)] border-b border-[var(--border-subtle)] sticky top-0 bg-[var(--bg-surface)]">
+                <tr>
+                  <th className="py-1.5 pr-3">Symbol</th>
+                  <th className="py-1.5 pr-3">TF</th>
+                  <th className="py-1.5 pr-3 text-right">Stored</th>
+                  <th className="py-1.5 pr-3 text-right">Target</th>
+                  <th className="py-1.5 pr-3">Provider</th>
+                  <th className="py-1.5 pr-3">Status</th>
+                  <th className="py-1.5 text-right">Oldest Bar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {candleHistory.series
+                  .filter((row) => {
+                    const q = historyFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      row.symbol.toLowerCase().includes(q) ||
+                      row.timeframe.toLowerCase().includes(q) ||
+                      row.status.toLowerCase().includes(q) ||
+                      row.provider.toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 120)
+                  .map((row) => {
+                    const badgeClass =
+                      row.status === 'COMPLETE'
+                        ? 'bg-[#089981]/15 text-[#089981]'
+                        : row.status === 'RUNNING' || row.status === 'PARTIAL' || row.status === 'QUEUED'
+                        ? 'bg-[#2962FF]/15 text-[#2962FF]'
+                        : row.status === 'FAILED'
+                        ? 'bg-[#F23645]/15 text-[#F23645]'
+                        : 'bg-[var(--bg-panel)] text-[var(--text-secondary)]';
+                    return (
+                      <tr key={`${row.symbol}-${row.timeframe}`} className="hover:bg-[var(--bg-canvas)]/60">
+                        <td className="py-1.5 pr-3 font-semibold text-[var(--text-primary)]">{row.symbol}</td>
+                        <td className="py-1.5 pr-3 text-[var(--text-secondary)]">{row.timeframe}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-[var(--text-primary)]">
+                          {row.storedBars.toLocaleString()}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-[var(--text-muted)]">
+                          {row.targetBars.toLocaleString()}
+                        </td>
+                        <td className="py-1.5 pr-3 text-[var(--text-secondary)]">{row.provider}</td>
+                        <td className="py-1.5 pr-3">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${badgeClass}`}
+                            title={row.lastError || undefined}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                        <td className="py-1.5 text-right text-[11px] text-[var(--text-muted)]">
+                          {formatInstant(row.oldestOpenTime)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

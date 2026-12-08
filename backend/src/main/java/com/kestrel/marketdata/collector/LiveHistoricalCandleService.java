@@ -407,12 +407,14 @@ public class LiveHistoricalCandleService {
                 return new RefreshResult(false, unreachable, unreachable ? "db_stale" : source, reason);
             }
 
-            candleBatchWriter.replaceSeries(symbol.getId(), timeframe, realRows);
-            updateRedisCandleSeriesCache(symbol.getSymbol(), timeframe, realRows, source, fetchLimit);
-            seedActiveFormingCandle(symbol, timeframe, realRows);
-            updateLatestQuoteFromCandles(symbol, realRows, source);
+            List<CandleBatchWriter.CandleRow> reconciledRows = reconcileWithLiveFormingBar(symbol, timeframe, realRows);
+            candleBatchWriter.upsertBatch(reconciledRows);
+            marketDataQueryService.evictDepthCutoffCache(symbol.getId(), timeframe);
+            updateRedisCandleSeriesCache(symbol.getSymbol(), timeframe, reconciledRows, source, fetchLimit);
+            seedActiveFormingCandle(symbol, timeframe, reconciledRows);
+            updateLatestQuoteFromCandles(symbol, reconciledRows, source);
             marketDataQueryService.evictStatsCacheForSymbol(symbol.getId());
-            notifyCandlesRefreshed(symbol.getSymbol(), timeframe, realRows.size(), source);
+            notifyCandlesRefreshed(symbol.getSymbol(), timeframe, reconciledRows.size(), source);
             lastAttemptUnreachable.put(cacheKey, Boolean.FALSE);
             lastFailureReason.remove(cacheKey);
             nextRefreshAllowedAt.put(cacheKey, Instant.now().plus(ttlFor(timeframe)));
@@ -478,6 +480,60 @@ public class LiveHistoricalCandleService {
         }, "kestrel-real-candle-backfill");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    /**
+     * Reconciles REST historical candles with any live tick-built forming bar in {@link OhlcAggregator}
+     * so refreshing REST history never overwrites live ticks or creates a gap/jump at the seam.
+     */
+    List<CandleBatchWriter.CandleRow> reconcileWithLiveFormingBar(
+            SymbolEntity symbol,
+            Timeframe timeframe,
+            List<CandleBatchWriter.CandleRow> restRows) {
+        if (restRows == null || restRows.isEmpty()) {
+            return List.of();
+        }
+        OhlcAggregator aggregator = ohlcAggregatorProvider != null ? ohlcAggregatorProvider.getIfAvailable() : null;
+        if (aggregator == null) {
+            return restRows;
+        }
+        var maybeForming = aggregator.getFormingCandle(symbol.getSymbol(), timeframe);
+        if (maybeForming.isEmpty()) {
+            return restRows;
+        }
+        var live = maybeForming.get();
+        if (live.time() <= 0L || live.close() == null || live.high() == null || live.low() == null) {
+            return restRows;
+        }
+        Instant liveOpenTime = Instant.ofEpochSecond(live.time());
+        java.util.ArrayList<CandleBatchWriter.CandleRow> merged = new java.util.ArrayList<>(restRows);
+        int lastIdx = merged.size() - 1;
+        CandleBatchWriter.CandleRow lastRest = merged.get(lastIdx);
+        if (lastRest.openTime().equals(liveOpenTime)) {
+            CandleBatchWriter.CandleRow seam = new CandleBatchWriter.CandleRow(
+                    lastRest.symbolId(),
+                    lastRest.timeframe(),
+                    lastRest.openTime(),
+                    lastRest.open(),
+                    lastRest.high().max(live.high()),
+                    lastRest.low().min(live.low()),
+                    live.close(),
+                    lastRest.volume().max(live.volume() != null ? live.volume() : BigDecimal.ZERO)
+            );
+            merged.set(lastIdx, seam);
+        } else if (liveOpenTime.isAfter(lastRest.openTime())) {
+            merged.add(new CandleBatchWriter.CandleRow(
+                    symbol.getId(),
+                    timeframe,
+                    liveOpenTime,
+                    live.open() != null ? live.open() : lastRest.close(),
+                    live.high(),
+                    live.low(),
+                    live.close(),
+                    live.volume() != null ? live.volume() : BigDecimal.ZERO
+            ));
+        }
+        return merged;
     }
 
     private void seedActiveFormingCandle(SymbolEntity symbol, Timeframe timeframe, List<CandleBatchWriter.CandleRow> rows) {
@@ -558,7 +614,7 @@ public class LiveHistoricalCandleService {
         candleSeriesCache.putLatest(symbol, timeframe, views, source, coveredLimit);
     }
 
-    private void notifyCandlesRefreshed(String symbol, Timeframe timeframe, int count, String source) {
+    void notifyCandlesRefreshed(String symbol, Timeframe timeframe, int count, String source) {
         if (meterRegistry != null && timeframe != null) {
             Counter.builder("kestrel.candles.refreshed.pushes")
                     .description("WebSocket candles_refreshed notifications emitted after background backfill")

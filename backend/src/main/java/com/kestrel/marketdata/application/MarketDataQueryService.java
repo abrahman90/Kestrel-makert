@@ -301,6 +301,137 @@ public class MarketDataQueryService {
         return buildInstrumentViews(ordered);
     }
 
+    public record BoundedCandleQueryResult(
+            List<CandleView> candles,
+            boolean historyLimitReached,
+            int historyLimitBars,
+            Instant cutoffOpenTime
+    ) {
+    }
+
+    private record CachedDepthCutoff(Instant cutoffOpenTime, long expiresAtMillis) {
+    }
+
+    private final ConcurrentMap<String, CachedDepthCutoff> depthCutoffCache = new ConcurrentHashMap<>();
+
+    public void evictDepthCutoffCache(long symbolId, Timeframe timeframe) {
+        if (timeframe == null) {
+            return;
+        }
+        String prefix = symbolId + "|" + timeframe.getCode() + "|";
+        depthCutoffCache.keySet().removeIf(k -> k.startsWith(prefix));
+    }
+
+    @Transactional(readOnly = true)
+    public BoundedCandleQueryResult getCandlesWithinPlanLimit(
+            String rawSymbol,
+            Timeframe timeframe,
+            Instant from,
+            Instant to,
+            Instant before,
+            int limit,
+            int maxHistoryBars) {
+        if (rawSymbol == null || rawSymbol.isBlank()) {
+            throw KestrelException.badRequest("SYMBOL_REQUIRED", "symbol query parameter is required");
+        }
+        if (timeframe == null) {
+            throw KestrelException.badRequest("INVALID_TIMEFRAME", "Valid timeframe is required");
+        }
+        if (limit < 1) {
+            throw KestrelException.badRequest(
+                    "INVALID_LIMIT", "limit must be between 1 and " + MAX_CANDLE_LIMIT);
+        }
+
+        int safePlanCap = Math.max(1, maxHistoryBars);
+        boolean limitExceededPlan = limit > safePlanCap;
+        int effectiveLimit = Math.min(Math.min(limit, safePlanCap), MAX_CANDLE_LIMIT);
+
+        // Hot path: latest window (first load) executes a single indexed query with zero extra DB work.
+        if (before == null && from == null && to == null) {
+            List<CandleView> latest = getCandles(rawSymbol, timeframe, null, null, null, effectiveLimit);
+            return new BoundedCandleQueryResult(latest, limitExceededPlan, safePlanCap, null);
+        }
+
+        String normalized = rawSymbol.trim().toUpperCase(Locale.ROOT);
+        SymbolEntity symbol = symbolRepository.findBySymbol(normalized)
+                .orElseThrow(() -> KestrelException.notFound("SYMBOL_NOT_FOUND", "Unknown symbol: " + rawSymbol));
+
+        Instant cutoff = resolveDepthCutoffCached(symbol.getId(), timeframe, safePlanCap);
+        boolean limitReached = limitExceededPlan;
+
+        if (cutoff != null) {
+            // Strictly older than the plan's oldest allowed bar -> return empty page immediately
+            if (before != null && !before.isAfter(cutoff)) {
+                return new BoundedCandleQueryResult(List.of(), true, safePlanCap, cutoff);
+            }
+            if (to != null && to.isBefore(cutoff)) {
+                return new BoundedCandleQueryResult(List.of(), true, safePlanCap, cutoff);
+            }
+
+            Instant effectiveFrom = from;
+            if (effectiveFrom == null) {
+                effectiveFrom = cutoff;
+            } else if (effectiveFrom.isBefore(cutoff)) {
+                effectiveFrom = cutoff;
+                limitReached = true;
+            }
+
+            List<CandleEntity> entities;
+            if (before != null) {
+                List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeBeforeDescending(
+                        symbol.getId(), timeframe, effectiveFrom, before, PageRequest.of(0, effectiveLimit)));
+                Collections.reverse(desc);
+                entities = desc;
+                if (entities.isEmpty()
+                        || !entities.get(0).getId().getOpenTime().isAfter(cutoff)
+                        || (from == null && entities.size() < effectiveLimit)) {
+                    limitReached = true;
+                }
+            } else if (to != null) {
+                List<CandleEntity> desc = new ArrayList<>(candleReadRepository.findRangeDescendingBounded(
+                        symbol.getId(), timeframe, effectiveFrom, to, PageRequest.of(0, effectiveLimit)));
+                Collections.reverse(desc);
+                entities = desc;
+            } else {
+                entities = candleReadRepository.findRangeAscending(
+                        symbol.getId(), timeframe, effectiveFrom, null, PageRequest.of(0, effectiveLimit));
+            }
+
+            List<CandleView> views = toCandleViews(entities);
+            return new BoundedCandleQueryResult(views, limitReached, safePlanCap, cutoff);
+        }
+
+        // DB currently stores fewer than safePlanCap bars, so all stored bars are within plan depth
+        List<CandleView> views = getCandles(rawSymbol, timeframe, from, to, before, effectiveLimit);
+        return new BoundedCandleQueryResult(views, limitReached, safePlanCap, null);
+    }
+
+    private Instant resolveDepthCutoffCached(long symbolId, Timeframe timeframe, int maxHistoryBars) {
+        String key = symbolId + "|" + timeframe.getCode() + "|" + maxHistoryBars;
+        long nowMs = clock.millis();
+        CachedDepthCutoff cached = depthCutoffCache.get(key);
+        if (cached != null && nowMs < cached.expiresAtMillis()) {
+            return cached.cutoffOpenTime();
+        }
+        List<Instant> rows = candleReadRepository.findOpenTimesDescending(
+                symbolId, timeframe, PageRequest.of(Math.max(0, maxHistoryBars - 1), 1));
+        Instant cutoff = rows.isEmpty() ? null : rows.get(0);
+        depthCutoffCache.put(key, new CachedDepthCutoff(cutoff, nowMs + 15_000L));
+        return cutoff;
+    }
+
+    private static List<CandleView> toCandleViews(List<CandleEntity> entities) {
+        return entities.stream()
+                .map(c -> new CandleView(
+                        c.getId().getOpenTime().getEpochSecond(),
+                        c.getOpen().doubleValue(),
+                        c.getHigh().doubleValue(),
+                        c.getLow().doubleValue(),
+                        c.getClose().doubleValue(),
+                        c.getVolume().doubleValue()))
+                .toList();
+    }
+
     @Transactional(readOnly = true)
     public List<CandleView> getCandles(
             String rawSymbol,
