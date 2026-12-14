@@ -9,7 +9,7 @@ COPY src ./src
 RUN mvn -B -DskipTests package
 
 # Stage 2: Minimal JRE 21 Runtime with non-root user & container JVM flags
-FROM eclipse-temurin:21.0.5_11-jre-alpine
+FROM eclipse-temurin:24.0.2_12-jre-alpine
 WORKDIR /app
 
 RUN addgroup -S kestrel && adduser -S kestrel -G kestrel
