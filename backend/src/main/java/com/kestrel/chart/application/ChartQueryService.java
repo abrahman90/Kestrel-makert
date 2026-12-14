@@ -167,14 +167,23 @@ public class ChartQueryService {
         boolean stale = false;
 
         if (isLatestWindowRequest && liveHistoricalCandleService != null) {
-            var refreshCheck = liveHistoricalCandleService.inspectAndTriggerBackgroundRefreshIfNeeded(
-                    symbol, timeframe, effectiveLimit, candles.isEmpty());
+            boolean hasSeamGap = hasUnexpectedRecentSeamGap(candles, timeframe);
+            var refreshCheck = hasSeamGap
+                    ? liveHistoricalCandleService.inspectAndTriggerBackgroundRefreshIfNeeded(
+                            symbol, timeframe, effectiveLimit, candles.isEmpty(), true)
+                    : liveHistoricalCandleService.inspectAndTriggerBackgroundRefreshIfNeeded(
+                            symbol, timeframe, effectiveLimit, candles.isEmpty());
             backfillStatus = refreshCheck.backfillStatus();
             if (refreshCheck.providerUnreachable()) {
                 stale = true;
                 resolvedSource = "stale";
             } else if (refreshCheck.dataSource() != null && !cacheHit) {
                 resolvedSource = refreshCheck.dataSource();
+            }
+            // Proactively promote/enqueue deep 5000-bar backfill as soon as user opens an enabled chart
+            if (!candles.isEmpty() && deepHistoryBackfillService != null
+                    && deepHistoryBackfillService.isDeepBackfillEnabledForSymbol(symbol)) {
+                deepHistoryBackfillService.inspectOrEnqueueForDeepHistory(symbol, timeframe, safePlanCap);
             }
         } else if (beforeEpochSeconds != null && !historyLimitReached
                 && candles.size() < effectiveLimit && deepHistoryBackfillService != null) {
@@ -227,5 +236,31 @@ public class ChartQueryService {
                 historyLimitReached,
                 safePlanCap
         );
+    }
+
+    /**
+     * Detects an abnormal multi-bar offline gap near the right edge (e.g., live tick bar formed
+     * hours after the previous stored bar while the server was stopped) so REST backfill can
+     * immediately stitch the missing candles without waiting for normal TTL expiry.
+     */
+    private static boolean hasUnexpectedRecentSeamGap(List<CandleView> candles, Timeframe timeframe) {
+        if (candles == null || candles.size() < 2 || timeframe == null) {
+            return false;
+        }
+        if (timeframe == Timeframe.D1 || timeframe == Timeframe.W1 || timeframe == Timeframe.MO1) {
+            return false;
+        }
+        long step = timeframe.getDurationSeconds();
+        int checkStart = Math.max(1, candles.size() - 25);
+        for (int i = checkStart; i < candles.size(); i++) {
+            long prev = candles.get(i - 1).time();
+            long curr = candles.get(i).time();
+            long delta = curr - prev;
+            // Ignore weekend closures (> 36h) — look for intra-session offline holes (4..36h on intraday)
+            if (delta > step * 6L && delta < 36L * 3600L) {
+                return true;
+            }
+        }
+        return false;
     }
 }

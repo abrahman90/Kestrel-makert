@@ -393,6 +393,30 @@ public class MarketDataQueryService {
                         MarketDataQueryService::mapJdbcCandleRow,
                         symbolId, tfCode, Timestamp.from(from), Timestamp.from(before), limit);
             } else {
+                // Chunk-pruning fast path: bound lower open_time so TimescaleDB scans ~2-15 chunks
+                // instead of planning all 1000+ historical 7-day chunks; fall back only if < limit.
+                Instant prunedFrom = computeChunkPruningLowerBound(before, timeframe, limit);
+                if (prunedFrom != null) {
+                    rows = jdbcTemplate.query(
+                            """
+                            SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                                   open::double precision AS o,
+                                   high::double precision AS h,
+                                   low::double precision AS l,
+                                   close::double precision AS c,
+                                   volume::double precision AS v
+                            FROM candles
+                            WHERE symbol_id = ? AND timeframe = ? AND open_time >= ? AND open_time < ?
+                            ORDER BY open_time DESC
+                            LIMIT ?
+                            """,
+                            MarketDataQueryService::mapJdbcCandleRow,
+                            symbolId, tfCode, Timestamp.from(prunedFrom), Timestamp.from(before), limit);
+                    if (rows.size() >= limit) {
+                        Collections.reverse(rows);
+                        return rows;
+                    }
+                }
                 rows = jdbcTemplate.query(
                         """
                         SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
@@ -413,6 +437,28 @@ public class MarketDataQueryService {
             return rows;
         }
         if (from == null && to == null) {
+            Instant prunedFrom = computeChunkPruningLowerBound(clock.instant(), timeframe, limit);
+            if (prunedFrom != null) {
+                rows = jdbcTemplate.query(
+                        """
+                        SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
+                               open::double precision AS o,
+                               high::double precision AS h,
+                               low::double precision AS l,
+                               close::double precision AS c,
+                               volume::double precision AS v
+                        FROM candles
+                        WHERE symbol_id = ? AND timeframe = ? AND open_time >= ?
+                        ORDER BY open_time DESC
+                        LIMIT ?
+                        """,
+                        MarketDataQueryService::mapJdbcCandleRow,
+                        symbolId, tfCode, Timestamp.from(prunedFrom), limit);
+                if (rows.size() >= limit || (timeframe == Timeframe.D1 && rows.size() >= 200)) {
+                    Collections.reverse(rows);
+                    return rows;
+                }
+            }
             rows = jdbcTemplate.query(
                     """
                     SELECT EXTRACT(EPOCH FROM open_time)::bigint AS t,
@@ -467,6 +513,32 @@ public class MarketDataQueryService {
                 """,
                 MarketDataQueryService::mapJdbcCandleRow,
                 symbolId, tfCode, Timestamp.from(lower), Timestamp.from(upper), limit);
+    }
+
+    /**
+     * Computes a generous lower timestamp bound for TimescaleDB chunk exclusion so latest-500
+     * and cursor-paginated queries inspect only a handful of 7-day chunks instead of planning
+     * 1000+ historical chunks spanning 20 years of monthly bars.
+     */
+    private static Instant computeChunkPruningLowerBound(Instant anchor, Timeframe timeframe, int limit) {
+        if (anchor == null || timeframe == null) {
+            return null;
+        }
+        long bars = Math.max(50, limit);
+        long lookbackSeconds = switch (timeframe) {
+            case M1 -> Math.max(14L * 86400L, bars * 60L * 4L);
+            case M5 -> Math.max(28L * 86400L, bars * 300L * 4L);
+            case M15 -> Math.max(56L * 86400L, bars * 900L * 4L);
+            case M30 -> Math.max(90L * 86400L, bars * 1800L * 3L);
+            case H1 -> Math.max(150L * 86400L, bars * 3600L * 3L);
+            case H4 -> Math.max(365L * 86400L, bars * 14400L * 2L);
+            case D1 -> Math.max(800L * 86400L, bars * 86400L * 2L);
+            case W1, MO1 -> -1L; // Small total bar counts across multi-year spans; query unbounded
+        };
+        if (lookbackSeconds <= 0L) {
+            return null;
+        }
+        return anchor.minusSeconds(lookbackSeconds);
     }
 
     private static CandleView mapJdbcCandleRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {

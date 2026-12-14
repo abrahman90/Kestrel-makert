@@ -139,6 +139,51 @@ class DeepHistoryBackfillAndSeamTest {
     }
 
     @Test
+    void forexAndCommoditiesRouteDeepBackfillToTwelveDataWhenOptedInWhileCryptoStaysOnBinance() {
+        KestrelProperties props = new KestrelProperties();
+        BinanceRestClient binance = mock(BinanceRestClient.class);
+        TwelveDataClient twelveData = mock(TwelveDataClient.class);
+        BiquoteClient biquote = mock(BiquoteClient.class);
+
+        when(binance.supportsSymbol("BTC/USD")).thenReturn(true);
+        when(biquote.isConfigured()).thenReturn(true);
+        when(biquote.supportsSymbol("GBP/USD")).thenReturn(true);
+        when(biquote.supportsSymbol("XAU/USD")).thenReturn(true);
+        when(twelveData.isConfigured()).thenReturn(true);
+        when(twelveData.isSymbolUnsupported(anyString())).thenReturn(false);
+
+        DeepHistoryBackfillService service = new DeepHistoryBackfillService(
+                props,
+                mock(SymbolRepository.class),
+                mock(CandleReadRepository.class),
+                mock(CandleBatchWriter.class),
+                mock(CandleBackfillStateRepository.class),
+                mock(MarketDataQueryService.class),
+                binance,
+                twelveData,
+                biquote,
+                null,
+                null,
+                null,
+                Clock.systemUTC(),
+                ms -> {});
+
+        // Default (opt-in OFF): GBP/USD & XAU/USD stay on biquote and deep backfill is disabled
+        assertThat(service.resolveProviderForSymbol("BTC/USD")).isEqualTo("binance");
+        assertThat(service.resolveProviderForSymbol("GBP/USD")).isEqualTo("biquote");
+        assertThat(service.resolveProviderForSymbol("XAU/USD")).isEqualTo("biquote");
+        assertThat(service.isDeepBackfillEnabledForSymbol("GBP/USD")).isFalse();
+
+        // Opt-in ON: GBP/USD & XAU/USD route deep history to Twelve Data (supports 5000-bar end_date paging)
+        props.getMarketdata().getDeepBackfill().setTwelveDataEnabled(true);
+        assertThat(service.resolveProviderForSymbol("BTC/USD")).isEqualTo("binance");
+        assertThat(service.resolveProviderForSymbol("GBP/USD")).isEqualTo("twelvedata");
+        assertThat(service.resolveProviderForSymbol("XAU/USD")).isEqualTo("twelvedata");
+        assertThat(service.isDeepBackfillEnabledForSymbol("GBP/USD")).isTrue();
+        assertThat(service.isDeepBackfillEnabledForSymbol("XAU/USD")).isTrue();
+    }
+
+    @Test
     void deepBackfillWorkerPausesOnHighKafkaLagAndHighHikariPoolUsage() {
         KestrelProperties props = new KestrelProperties();
         props.getMarketdata().getDeepBackfill().setMaxKafkaLag(500);

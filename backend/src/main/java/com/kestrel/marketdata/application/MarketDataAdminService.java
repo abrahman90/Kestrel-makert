@@ -302,19 +302,30 @@ public class MarketDataAdminService {
         return svc.listAllHistoryStatus().stream()
                 .filter(row -> normSym == null || row.symbol().equalsIgnoreCase(normSym))
                 .filter(row -> normTf == null || (row.timeframe() != null && row.timeframe().getCode().equalsIgnoreCase(normTf)))
-                .map(row -> new CandleHistorySeriesView(
-                        row.symbol(),
-                        row.timeframe() != null ? row.timeframe().getCode() : "",
-                        row.storedBars(),
-                        row.targetBars(),
-                        row.providerDepthBars(),
-                        row.provider(),
-                        row.status(),
-                        row.oldestOpenTime(),
-                        row.newestOpenTime(),
-                        row.lastError(),
-                        row.updatedAt()
-                ))
+                .map(row -> {
+                    String resolvedProvider = (row.provider() == null || row.provider().isBlank()
+                            || "unknown".equalsIgnoreCase(row.provider()))
+                            ? svc.resolveProviderForSymbol(row.symbol())
+                            : row.provider();
+                    String resolvedStatus = row.status();
+                    if ("IDLE".equalsIgnoreCase(resolvedStatus)
+                            && !svc.isProviderEnabledForDeepBackfill(resolvedProvider)) {
+                        resolvedStatus = "OPT_IN_OFF";
+                    }
+                    return new CandleHistorySeriesView(
+                            row.symbol(),
+                            row.timeframe() != null ? row.timeframe().getCode() : "",
+                            row.storedBars(),
+                            row.targetBars(),
+                            row.providerDepthBars(),
+                            resolvedProvider,
+                            resolvedStatus,
+                            row.oldestOpenTime(),
+                            row.newestOpenTime(),
+                            row.lastError(),
+                            row.updatedAt()
+                    );
+                })
                 .toList();
     }
 

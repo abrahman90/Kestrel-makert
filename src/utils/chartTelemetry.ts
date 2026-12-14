@@ -88,8 +88,21 @@ const MAX_BUFFER_EVENTS = 100;
 
 function readEnv(key: string): string | undefined {
   try {
-    const env = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
-    return env?.[key];
+    // Use static literal import.meta.env.VITE_* accesses so Vite's production/dev define
+    // pass replaces them reliably (dynamic env[key] returns undefined in bundled builds).
+    const staticEnv = import.meta.env as Record<string, string | undefined> | undefined;
+    switch (key) {
+      case 'VITE_CHART_PERF_MODE':
+        return import.meta.env?.VITE_CHART_PERF_MODE ?? staticEnv?.[key];
+      case 'VITE_APP_BUILD_VERSION':
+        return import.meta.env?.VITE_APP_BUILD_VERSION ?? staticEnv?.[key];
+      case 'VITE_CHART_TELEMETRY_SAMPLE_RATE':
+        return import.meta.env?.VITE_CHART_TELEMETRY_SAMPLE_RATE ?? staticEnv?.[key];
+      case 'VITE_API_BASE_URL':
+        return import.meta.env?.VITE_API_BASE_URL ?? staticEnv?.[key];
+      default:
+        return staticEnv?.[key];
+    }
   } catch {
     return undefined;
   }

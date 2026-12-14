@@ -201,6 +201,15 @@ public class LiveHistoricalCandleService {
             Timeframe timeframe,
             int limit,
             boolean dbEmpty) {
+        return inspectAndTriggerBackgroundRefreshIfNeeded(rawSymbol, timeframe, limit, dbEmpty, false);
+    }
+
+    public NonBlockingRefreshStatus inspectAndTriggerBackgroundRefreshIfNeeded(
+            String rawSymbol,
+            Timeframe timeframe,
+            int limit,
+            boolean dbEmpty,
+            boolean forceGapFill) {
         if (!isRealHistoricalEnabled()) {
             return new NonBlockingRefreshStatus(false, "simulated", "NONE");
         }
@@ -220,7 +229,7 @@ public class LiveHistoricalCandleService {
         Instant allowedAt = nextRefreshAllowedAt.get(cacheKey);
         boolean unreachable = Boolean.TRUE.equals(lastAttemptUnreachable.get(cacheKey));
 
-        if (dbEmpty || allowedAt == null || !now.isBefore(allowedAt)) {
+        if (dbEmpty || forceGapFill || allowedAt == null || !now.isBefore(allowedAt)) {
             triggerBackgroundBackfill(normalized, timeframe, limit);
             return new NonBlockingRefreshStatus(
                     unreachable,
@@ -361,14 +370,16 @@ public class LiveHistoricalCandleService {
                 providerReachable = bqOutcome.providerReachable();
                 reason = bqOutcome.failureReason();
 
-                // Secondary fallback to Twelve Data if Biquote returned no data and Twelve Data is configured
-                if (realRows.isEmpty()
+                // Secondary fallback to Twelve Data if Biquote returned empty or sparse/gapped history
+                boolean biquoteSparseOrGapped = isSparseOrGappedSeries(realRows, timeframe, biquoteFetchLimit);
+                if ((realRows.isEmpty() || biquoteSparseOrGapped)
                         && isLiveProviderActive()
                         && twelveDataClient.isConfigured()
                         && !twelveDataClient.isSymbolUnsupported(normalized)) {
                     TwelveDataClient.CandleFetchOutcome tdFallback =
                             twelveDataClient.fetchCandlesWithOutcome(symbol, timeframe, fetchLimit);
-                    if (!tdFallback.candles().isEmpty()) {
+                    if (!tdFallback.candles().isEmpty()
+                            && (realRows.isEmpty() || tdFallback.candles().size() > realRows.size())) {
                         source = "twelvedata";
                         realRows = tdFallback.candles();
                         providerReachable = tdFallback.providerReachable();
@@ -591,6 +602,50 @@ public class LiveHistoricalCandleService {
         BigDecimal minTick = BigDecimal.ONE.movePointLeft(scale);
         BigDecimal computed = price.multiply(BigDecimal.valueOf(bps)).setScale(scale, RoundingMode.HALF_UP);
         return computed.max(minTick);
+    }
+
+    /**
+     * Detects sparse or heavily gapped intraday provider responses (e.g., Biquote returning only
+     * a small fragmented buffer with multi-hour intra-session holes) so Twelve Data can fill
+     * continuous OHLC history when configured.
+     */
+    static boolean isSparseOrGappedSeries(
+            List<CandleBatchWriter.CandleRow> rows,
+            Timeframe timeframe,
+            int requestedLimit) {
+        if (rows == null || rows.isEmpty() || timeframe == null) {
+            return true;
+        }
+        if (timeframe == Timeframe.D1 || timeframe == Timeframe.W1 || timeframe == Timeframe.MO1) {
+            return false;
+        }
+        if (rows.size() < Math.min(requestedLimit / 4, 80)) {
+            return true;
+        }
+        long step = timeframe.getDurationSeconds();
+        int intraSessionGaps = 0;
+        int start = Math.max(1, rows.size() - 40);
+        for (int i = start; i < rows.size(); i++) {
+            Instant prev = rows.get(i - 1).openTime();
+            Instant curr = rows.get(i).openTime();
+            if (prev == null || curr == null) continue;
+            long delta = curr.getEpochSecond() - prev.getEpochSecond();
+            if (delta > step * 6L && delta < 36L * 3600L) {
+                intraSessionGaps++;
+            }
+        }
+        return intraSessionGaps >= 2;
+    }
+
+    void putWarmRedisCache(
+            String symbol,
+            Timeframe timeframe,
+            List<com.kestrel.marketdata.application.CandleView> views,
+            String source,
+            int coveredLimit) {
+        if (candleSeriesCache != null && views != null && !views.isEmpty()) {
+            candleSeriesCache.putLatest(symbol, timeframe, views, source, coveredLimit);
+        }
     }
 
     private void updateRedisCandleSeriesCache(

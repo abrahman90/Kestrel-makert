@@ -474,7 +474,7 @@ public class TwelveDataClient implements MarketDataQuoteClient {
 
         String tdSymbol = mapToProviderSymbol(normalized);
         String interval = toTwelveDataInterval(timeframe);
-        int maxAllowed = endDateUtc != null ? 1000 : 500;
+        int maxAllowed = (endDateUtc != null || limit > 500) ? 2500 : 500;
         int outputSize = Math.max(10, Math.min(limit, maxAllowed));
         String baseUrl = trimTrailingSlash(properties.getMarketdata().getTwelveData().getBaseUrl());
         StringBuilder uriBuilder = new StringBuilder(baseUrl)

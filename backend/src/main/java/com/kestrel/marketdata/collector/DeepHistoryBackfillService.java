@@ -101,6 +101,7 @@ public class DeepHistoryBackfillService {
 
     private final PriorityBlockingQueue<BackfillTask> queue = new PriorityBlockingQueue<>();
     private final Set<String> queuedOrActiveKeys = ConcurrentHashMap.newKeySet();
+    private final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
     private final Set<String> exhaustedKeys = ConcurrentHashMap.newKeySet();
     private final AtomicLong seqGen = new AtomicLong(0L);
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -242,10 +243,20 @@ public class DeepHistoryBackfillService {
         if (binanceRestClient != null && binanceRestClient.supportsSymbol(normalized)) {
             return "binance";
         }
+        // For deep history (up to 5,000 continuous bars), prefer Twelve Data over Biquote on
+        // Forex/Commodities/Indices when opt-in Twelve Data deep backfill is enabled (Biquote
+        // keeps handling live ticks/quotes keyless, while Twelve Data supports end_date paging).
+        boolean tdDeepEnabled = properties.getMarketdata().getDeepBackfill().isTwelveDataEnabled();
+        boolean tdReady = twelveDataClient != null
+                && twelveDataClient.isConfigured()
+                && !twelveDataClient.isSymbolUnsupported(normalized);
+        if (tdDeepEnabled && tdReady) {
+            return "twelvedata";
+        }
         if (biquoteClient != null && biquoteClient.isConfigured() && biquoteClient.supportsSymbol(normalized)) {
             return MarketDataProviderHealthRegistry.PROVIDER_BIQUOTE;
         }
-        if (twelveDataClient != null && twelveDataClient.isConfigured() && !twelveDataClient.isSymbolUnsupported(normalized)) {
+        if (tdReady) {
             return "twelvedata";
         }
         return "unknown";
@@ -295,16 +306,27 @@ public class DeepHistoryBackfillService {
         if (exhaustedKeys.contains(key)) {
             return false;
         }
+        int clampedTarget = targetDepthFor(timeframe, targetBars);
         if (!queuedOrActiveKeys.add(key)) {
+            // If a user just opened this chart while it's waiting behind background startup tasks,
+            // promote it immediately to PRIORITY_USER_REQUEST so 5000-bar history lands without delay.
+            if (priority <= PRIORITY_USER_REQUEST && !activeKeys.contains(key)) {
+                boolean removed = queue.removeIf(t ->
+                        t.symbol().equals(normalized) && t.timeframe() == timeframe && t.priority() > priority);
+                if (removed) {
+                    queue.offer(new BackfillTask(normalized, timeframe, clampedTarget, priority, seqGen.incrementAndGet()));
+                    return true;
+                }
+            }
             return false;
         }
-        int clampedTarget = targetDepthFor(timeframe, targetBars);
         queue.offer(new BackfillTask(normalized, timeframe, clampedTarget, priority, seqGen.incrementAndGet()));
         return true;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     void onApplicationReady() {
+        warmHotRedisCachesAsync();
         if (!properties.getMarketdata().isBackfillOnStartup()) {
             return;
         }
@@ -312,6 +334,47 @@ public class DeepHistoryBackfillService {
             return;
         }
         enqueueStartupDeepBackfills();
+    }
+
+    /**
+     * Asynchronously pre-warms Redis {@code candles:latest} for the most-opened symbols and
+     * timeframes right after startup so the first user chart click is a fast Redis HIT.
+     */
+    private void warmHotRedisCachesAsync() {
+        if (liveHistoricalCandleService == null || marketDataQueryService == null) {
+            return;
+        }
+        Thread warmer = new Thread(() -> {
+            List<String> hotSymbols = List.of(
+                    "BTC/USD", "ETH/USD", "EUR/USD", "GBP/USD", "GBP/JPY",
+                    "XAU/USD", "SPX", "NDX", "DJI", "NVDA", "AAPL", "TSLA");
+            List<Timeframe> hotTfs = List.of(Timeframe.M15, Timeframe.H1, Timeframe.D1);
+            int warmed = 0;
+            for (String sym : hotSymbols) {
+                for (Timeframe tf : hotTfs) {
+                    if (!running.get()) {
+                        return;
+                    }
+                    try {
+                        List<com.kestrel.marketdata.application.CandleView> bars =
+                                marketDataQueryService.getCandles(sym, tf, null, null, null, 500);
+                        if (!bars.isEmpty()) {
+                            String src = liveHistoricalCandleService.expectedSourceForSymbol(sym);
+                            liveHistoricalCandleService.putWarmRedisCache(sym, tf, bars, src, 500);
+                            warmed++;
+                        }
+                    } catch (Exception ignored) {
+                        // Best-effort warmup; skip unknown symbols or transient startup hiccups
+                    }
+                }
+            }
+            if (warmed > 0) {
+                log.info("Pre-warmed Redis candle cache for {} hot (symbol, timeframe) series", warmed);
+            }
+        }, "kestrel-candle-cache-warmer");
+        warmer.setDaemon(true);
+        warmer.setPriority(Thread.MIN_PRIORITY);
+        warmer.start();
     }
 
     /**
@@ -369,9 +432,11 @@ public class DeepHistoryBackfillService {
             try {
                 BackfillTask task = queue.take();
                 String key = task.symbol() + "|" + task.timeframe().getCode();
+                activeKeys.add(key);
                 try {
                     processTask(task);
                 } finally {
+                    activeKeys.remove(key);
                     queuedOrActiveKeys.remove(key);
                 }
             } catch (InterruptedException ex) {
@@ -442,33 +507,56 @@ public class DeepHistoryBackfillService {
             // Provider RPM cap guard
             acquireProviderRateSlot();
 
-            int needed = (int) Math.min(BinanceRestClient.MAX_KLINES_PER_REQUEST, Math.max(100, targetBars - storedCount));
-            Long endTimeMs = oldestOpen != null ? Math.max(1L, oldestOpen.toEpochMilli() - 1L) : null;
+            int providerPageCap = "twelvedata".equals(provider) ? 2500 : BinanceRestClient.MAX_KLINES_PER_REQUEST;
+            int needed = (int) Math.min(providerPageCap, Math.max(100, targetBars - storedCount));
+            // On the first Twelve Data deep-backfill pass for a series with < 1500 bars (e.g., Forex/Gold
+            // with Biquote or offline gaps), fetch the latest 2500 continuous bars first to stitch gaps,
+            // reconciling with any live tick-built forming bar; subsequent pages walk backward via end_date.
+            boolean stitchLatestWindow = "twelvedata".equals(provider) && page == 0 && storedCount < 1500;
+            Instant cursorOldest = stitchLatestWindow ? null : oldestOpen;
+            Long endTimeMs = cursorOldest != null ? Math.max(1L, cursorOldest.toEpochMilli() - 1L) : null;
 
-            PageFetchOutcome outcome = fetchOlderPage(provider, symbol, timeframe, needed, oldestOpen, endTimeMs);
+            PageFetchOutcome outcome = fetchOlderPage(provider, symbol, timeframe, needed, cursorOldest, endTimeMs);
             if (!outcome.providerReachable()) {
                 safeUpsertState(symbol.getId(), timeframe, provider, storedCount > 0 ? "PARTIAL" : "FAILED",
                         targetBars, (int) storedCount, (int) storedCount, oldestOpen, newestOpen, outcome.failureReason());
                 return;
             }
 
-            List<CandleBatchWriter.CandleRow> olderRows = filterStrictlyOlder(outcome.rows(), oldestOpen);
-            if (olderRows.isEmpty()) {
+            List<CandleBatchWriter.CandleRow> rowsToSave = stitchLatestWindow
+                    ? (liveHistoricalCandleService != null
+                            ? liveHistoricalCandleService.reconcileWithLiveFormingBar(symbol, timeframe, outcome.rows())
+                            : outcome.rows())
+                    : filterStrictlyOlder(outcome.rows(), oldestOpen);
+            if (rowsToSave.isEmpty()) {
                 exhaustedKeys.add(normalized + "|" + timeframe.getCode());
                 safeUpsertState(symbol.getId(), timeframe, provider, "EXHAUSTED", targetBars,
                         (int) storedCount, (int) storedCount, oldestOpen, newestOpen, null);
                 return;
             }
 
-            // Short DB write: upsert-only, never touching live tick-built bars at the seam
-            candleBatchWriter.upsertBatch(olderRows);
+            // Short DB write: upsert-only, preserving live tick-built seam
+            candleBatchWriter.upsertBatch(rowsToSave);
             marketDataQueryService.evictDepthCutoffCache(symbol.getId(), timeframe);
+            if (stitchLatestWindow && liveHistoricalCandleService != null) {
+                List<com.kestrel.marketdata.application.CandleView> latestTail = rowsToSave.stream()
+                        .skip(Math.max(0, rowsToSave.size() - 500))
+                        .map(r -> new com.kestrel.marketdata.application.CandleView(
+                                r.openTime().getEpochSecond(),
+                                r.open().doubleValue(),
+                                r.high().doubleValue(),
+                                r.low().doubleValue(),
+                                r.close().doubleValue(),
+                                r.volume().doubleValue()))
+                        .toList();
+                liveHistoricalCandleService.putWarmRedisCache(normalized, timeframe, latestTail, provider, 500);
+            }
 
-            Instant batchOldest = olderRows.stream()
+            Instant batchOldest = rowsToSave.stream()
                     .map(CandleBatchWriter.CandleRow::openTime)
                     .min(Comparator.naturalOrder())
                     .orElse(oldestOpen);
-            Instant batchNewest = olderRows.stream()
+            Instant batchNewest = rowsToSave.stream()
                     .map(CandleBatchWriter.CandleRow::openTime)
                     .max(Comparator.naturalOrder())
                     .orElse(newestOpen);
@@ -479,7 +567,7 @@ public class DeepHistoryBackfillService {
             storedCount = candleReadRepository.countByIdSymbolIdAndIdTimeframe(symbol.getId(), timeframe);
 
             boolean reachedTarget = storedCount >= targetBars;
-            boolean providerDepleted = outcome.providerDepleted() || (olderRows.size() < Math.min(needed, 50) && !reachedTarget);
+            boolean providerDepleted = outcome.providerDepleted() || (rowsToSave.size() < Math.min(needed, 50) && !reachedTarget);
             String status = reachedTarget ? "COMPLETE" : (providerDepleted ? "EXHAUSTED" : "PARTIAL");
 
             if ("EXHAUSTED".equals(status)) {
@@ -494,7 +582,7 @@ public class DeepHistoryBackfillService {
             }
 
             log.info("Deep backfill page: provider={} symbol={} timeframe={} added={} stored={}/{} status={}",
-                    provider, normalized, timeframe.getCode(), olderRows.size(), storedCount, targetBars, status);
+                    provider, normalized, timeframe.getCode(), rowsToSave.size(), storedCount, targetBars, status);
 
             if ("COMPLETE".equals(status) || "EXHAUSTED".equals(status)) {
                 return;
