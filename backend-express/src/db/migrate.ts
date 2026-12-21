@@ -1,37 +1,12 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { pool, query } from './pool.js';
 import { config } from '../config.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-async function readSchemaSql(): Promise<string> {
-  // Primary static URL so @vercel/nft automatically traces and bundles dist/db/schema.sql
-  try {
-    return await fs.readFile(new URL('./schema.sql', import.meta.url), 'utf8');
-  } catch {
-    // fall through to path fallbacks
-  }
-  const candidates = [
-    path.join(__dirname, 'schema.sql'),
-    path.join(process.cwd(), 'dist', 'db', 'schema.sql'),
-    path.join(process.cwd(), 'src', 'db', 'schema.sql'),
-  ];
-  for (const candidate of candidates) {
-    try {
-      return await fs.readFile(candidate, 'utf8');
-    } catch {
-      // try next path
-    }
-  }
-  throw new Error(`Could not locate schema.sql in: ${candidates.join(', ')}`);
-}
+import { SCHEMA_SQL } from './schemaSql.js';
 
 export async function runMigrations(): Promise<void> {
-  const sql = await readSchemaSql();
-  await pool.query(sql);
+  await pool.query(SCHEMA_SQL);
 
   // Bootstrap admin user if configured via env vars
   if (config.adminEmail && config.adminPassword) {

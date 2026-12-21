@@ -22,15 +22,26 @@ import { marketDataEngine } from './services/marketData/ohlcEngine.js';
 import { marketWsHub } from './services/wsHub.js';
 
 let serverlessInitPromise: Promise<void> | null = null;
+let serverlessInitialized = false;
+let lastServerlessInitError: string | null = null;
+
+function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://***');
+}
 
 async function ensureServerlessReady(): Promise<void> {
   if (!serverlessInitPromise) {
     serverlessInitPromise = (async () => {
       await runMigrations();
       await marketDataEngine.reloadSymbols();
+      serverlessInitialized = true;
+      lastServerlessInitError = null;
       void seedInitialNewsAndCalendar().catch(() => {});
     })().catch((err) => {
       serverlessInitPromise = null;
+      serverlessInitialized = false;
+      lastServerlessInitError = sanitizeErrorMessage(err);
       throw err;
     });
   }
@@ -79,6 +90,11 @@ export function createApp() {
   // Lazy cold-start initialization when running on Vercel Serverless
   if (process.env.VERCEL === '1') {
     app.use((req, res, next) => {
+      // Let / and /health always run so diagnostics are visible
+      if (req.path === '/' || req.path === '/health') {
+        next();
+        return;
+      }
       void (async () => {
         try {
           await ensureServerlessReady();
@@ -87,11 +103,13 @@ export function createApp() {
           }
           next();
         } catch (err) {
-          console.error('[kestrel-vercel] Cold-start initialization failed:', err);
+          const safeMsg = sanitizeErrorMessage(err);
+          console.error('[kestrel-vercel] Cold-start initialization failed:', safeMsg);
           res.status(503).json({
             status: 503,
             code: 'SERVICE_INITIALIZING',
             message: 'Database connection is initializing. Please retry in a moment.',
+            hint: config.hasExternalDatabaseUrl ? safeMsg : 'DATABASE_URL / POSTGRES_URL environment variable is not set on this deployment.',
           });
         }
       })();
@@ -108,14 +126,20 @@ export function createApp() {
     });
   });
 
-  // Lightweight health endpoint for Render / Railway / Fly.io
+  // Lightweight health endpoint for Vercel / Render / Railway / Fly.io
   app.get('/health', async (_req, res) => {
+    if (process.env.VERCEL === '1' && !serverlessInitialized) {
+      await ensureServerlessReady().catch(() => {});
+    }
     const dbOk = await checkDbHealth();
     const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'UP' : 'DEGRADED',
       service: 'kestrel-backend-express',
       db: dbOk ? 'UP' : 'DOWN',
+      dbConfigured: config.hasExternalDatabaseUrl,
+      migrated: process.env.VERCEL === '1' ? serverlessInitialized : true,
+      initError: lastServerlessInitError,
       wsConnections: marketWsHub.activeConnectionCount(),
       memoryRssMb: memMb,
       uptimeSeconds: Math.round(process.uptime()),

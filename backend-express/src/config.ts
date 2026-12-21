@@ -20,6 +20,24 @@ function envBool(key: string, fallback: boolean): boolean {
   return raw.trim().toLowerCase() === 'true';
 }
 
+const rawDatabaseUrl =
+  envStr('DATABASE_URL', '') ||
+  envStr('POSTGRES_URL', '') ||
+  envStr('POSTGRES_URL_NON_POOLING', '') ||
+  envStr('NEON_DATABASE_URL', '') ||
+  'postgresql://kestrel:kestrel@localhost:5433/kestrel';
+
+// Strip channel_binding query param which older pg/OpenSSL builds reject on Neon URLs
+function sanitizePgUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.searchParams.delete('channel_binding');
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
 export const config = {
   port: envInt('PORT', 8080),
   nodeEnv: envStr('NODE_ENV', 'development'),
@@ -33,17 +51,21 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
 
-  databaseUrl: envStr(
-    'DATABASE_URL',
-    'postgresql://kestrel:kestrel@localhost:5433/kestrel'
+  databaseUrl: sanitizePgUrl(rawDatabaseUrl),
+  hasExternalDatabaseUrl: Boolean(
+    envStr('DATABASE_URL', '') ||
+      envStr('POSTGRES_URL', '') ||
+      envStr('POSTGRES_URL_NON_POOLING', '') ||
+      envStr('NEON_DATABASE_URL', '')
   ),
   dbSsl: (() => {
     const raw = process.env.DB_SSL;
     if (raw !== undefined && raw.trim() !== '') {
       return raw.trim().toLowerCase() === 'true';
     }
-    const url = envStr('DATABASE_URL', '');
-    return /neon\.tech|supabase|render\.com|railway\.app|sslmode=require/i.test(url);
+    return /neon\.tech|supabase|render\.com|railway\.app|vercel-storage|sslmode=require/i.test(
+      rawDatabaseUrl
+    );
   })(),
   dbPoolMax: envInt('DB_POOL_MAX', 10),
 
