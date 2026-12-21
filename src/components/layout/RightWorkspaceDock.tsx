@@ -950,7 +950,7 @@ export function RightWorkspaceDock({
                       triggerProductAction(item.id);
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                  className={`group w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
                     active
                       ? 'bg-white/12 text-white font-semibold'
                       : 'text-[#E2E8F0] hover:bg-white/8'
@@ -965,11 +965,13 @@ export function RightWorkspaceDock({
                       type="button"
                       onClick={(e) => togglePin(item.id, e)}
                       aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
-                      className="p-1 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                      className={`p-1 rounded hover:bg-white/10 cursor-pointer shrink-0 transition-opacity ${
+                        pinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                      }`}
                     >
                       <Star
                         className={`w-3.5 h-3.5 ${
-                          pinned ? 'text-white fill-white' : 'text-[#64748B] hover:text-[#CBD5E1]'
+                          pinned ? 'text-white fill-white' : 'text-[#94A3B8] hover:text-white'
                         }`}
                       />
                     </button>
@@ -1013,7 +1015,7 @@ export function RightWorkspaceDock({
                       triggerProductAction(item.id);
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                  className={`group w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
                     active
                       ? 'bg-white/12 text-white font-semibold'
                       : 'text-[#E2E8F0] hover:bg-white/8'
@@ -1034,11 +1036,13 @@ export function RightWorkspaceDock({
                         type="button"
                         onClick={(e) => togglePin(item.id, e)}
                         aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
-                        className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                        className={`p-1 rounded hover:bg-white/10 cursor-pointer transition-opacity ${
+                          pinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        }`}
                       >
                         <Star
                           className={`w-3.5 h-3.5 ${
-                            pinned ? 'text-white fill-white' : 'text-[#64748B] hover:text-[#CBD5E1]'
+                            pinned ? 'text-white fill-white' : 'text-[#94A3B8] hover:text-white'
                           }`}
                         />
                       </button>

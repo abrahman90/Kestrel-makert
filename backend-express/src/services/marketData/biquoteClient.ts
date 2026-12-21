@@ -7,6 +7,12 @@ export interface BiquoteTick {
   bid: number;
   ask: number;
   mid: number;
+  open?: number | null;
+  prevClose?: number | null;
+  high24h?: number | null;
+  low24h?: number | null;
+  change?: number | null;
+  changePercent?: number | null;
   timestampSec: number;
   marketState: string;
   stale: boolean;
@@ -174,12 +180,29 @@ export function parseBiquoteLatestJson(
         ? Math.max(0, Math.round(item.quoteAgeSeconds))
         : Math.max(0, nowSec - tsSec);
 
+    const open = parsePositiveNum(item.open ?? item.dayOpen ?? item.dailyOpen);
+    const prevClose = parsePositiveNum(
+      item.prevClose ?? item.previousClose ?? item.prev_close ?? item.previous_close ?? item.closePrev
+    );
+    const high24h = parsePositiveNum(item.high ?? item.high24h ?? item.dayHigh);
+    const low24h = parsePositiveNum(item.low ?? item.low24h ?? item.dayLow);
+    const rawChange = Number(item.change ?? item.priceChange);
+    const change = Number.isFinite(rawChange) ? rawChange : null;
+    const rawChangePct = Number(item.changePercent ?? item.changePct ?? item.percentChange ?? item.change_pct);
+    const changePercent = Number.isFinite(rawChangePct) ? rawChangePct : null;
+
     out.push({
       canonicalSymbol: canonical,
       providerSymbol: rawSym,
       bid,
       ask,
       mid,
+      open,
+      prevClose,
+      high24h,
+      low24h,
+      change,
+      changePercent,
       timestampSec: tsSec,
       marketState,
       stale,
