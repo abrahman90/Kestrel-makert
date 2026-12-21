@@ -42,13 +42,15 @@ export const config = {
   port: envInt('PORT', 8080),
   nodeEnv: envStr('NODE_ENV', 'development'),
   isProd: envStr('NODE_ENV', 'development') === 'production',
-  appPublicUrl: envStr('APP_PUBLIC_URL', 'http://localhost:3000').replace(/\/$/, ''),
+  appPublicUrl: envStr('APP_PUBLIC_URL', 'http://localhost:3000').replace(/\/+$/, ''),
   corsAllowedOrigins: envStr(
     'CORS_ALLOWED_ORIGINS',
-    'http://localhost:3000,http://localhost:5173'
+    process.env.VERCEL === '1'
+      ? 'https://*.vercel.app,http://localhost:3000,http://localhost:5173'
+      : 'http://localhost:3000,http://localhost:5173'
   )
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
 
   databaseUrl: sanitizePgUrl(rawDatabaseUrl),

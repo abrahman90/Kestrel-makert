@@ -48,6 +48,28 @@ async function ensureServerlessReady(): Promise<void> {
   await serverlessInitPromise;
 }
 
+function isCorsOriginAllowed(rawOrigin: string): boolean {
+  const origin = rawOrigin.trim().replace(/\/+$/, '');
+  const allowed = new Set([...config.corsAllowedOrigins, config.appPublicUrl]);
+  if (process.env.VERCEL === '1') {
+    allowed.add('https://*.vercel.app');
+  }
+
+  for (const pattern of allowed) {
+    if (!pattern) continue;
+    if (pattern === '*' || pattern === origin) return true;
+    if (pattern.includes('*')) {
+      const escaped = pattern
+        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '[^/]+');
+      if (new RegExp(`^${escaped}$`, 'i').test(origin)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
@@ -62,10 +84,7 @@ export function createApp() {
     cors({
       origin: (origin, cb) => {
         if (!origin) return cb(null, true);
-        if (
-          config.corsAllowedOrigins.includes('*') ||
-          config.corsAllowedOrigins.includes(origin)
-        ) {
+        if (isCorsOriginAllowed(origin)) {
           return cb(null, true);
         }
         return cb(null, false);
