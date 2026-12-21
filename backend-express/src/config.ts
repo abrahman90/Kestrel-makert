@@ -97,12 +97,17 @@ export const config = {
   },
 
   smtp: {
-    host: envStr('SMTP_HOST', ''),
-    port: envInt('SMTP_PORT', 587),
-    secure: envBool('SMTP_SECURE', false),
-    user: envStr('SMTP_USER', ''),
-    pass: envStr('SMTP_PASS', ''),
-    from: envStr('SMTP_FROM', 'Kestrel Alerts <no-reply@kestrel.local>'),
+    host: envStr('SMTP_HOST', '') || envStr('MAIL_HOST', ''),
+    port: envInt('SMTP_PORT', envInt('MAIL_PORT', 587)),
+    secure: envBool('SMTP_SECURE', envBool('MAIL_SMTP_SSL_ENABLE', false)),
+    user: envStr('SMTP_USER', '') || envStr('MAIL_USERNAME', ''),
+    pass: envStr('SMTP_PASS', '') || envStr('MAIL_PASSWORD', ''),
+    from:
+      envStr('SMTP_FROM', '') ||
+      envStr('MAIL_FROM', '') ||
+      envStr('SMTP_USER', '') ||
+      envStr('MAIL_USERNAME', '') ||
+      'Kestrel Alerts <no-reply@kestrel.local>',
   },
 
   avatarStoragePath: envStr('AVATAR_STORAGE_PATH', './data/avatars'),
