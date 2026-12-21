@@ -75,7 +75,7 @@ export function getDefaultVisualSettings(defaultTimezone: string): ChartVisualSe
     scaleTextColor: '',
     scaleFontSize: 11,
     scaleLinesColor: '',
-    navigationButtonsVisibility: 'always',
+    navigationButtonsVisibility: 'hover',
     paneButtonsVisibility: 'hover',
     // Trading
     tradingBuySellButtons: true,

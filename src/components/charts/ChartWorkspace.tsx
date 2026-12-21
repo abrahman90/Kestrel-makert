@@ -104,6 +104,15 @@ import {
 import { DrawingObjectManager } from './DrawingObjectManager';
 import { DrawingTemplateManager } from './DrawingTemplateManager';
 import { DrawingToolbar } from './DrawingToolbar';
+import { DrawingToolHelpModal } from './DrawingToolHelpModal';
+import { FavoriteDrawingToolbar } from './FavoriteDrawingToolbar';
+import {
+  DrawableToolId,
+  loadFavoriteDrawingTools,
+  saveFavoriteDrawingTools,
+  SHOW_FAVORITES_BAR_STORAGE_KEY,
+  toggleFavoriteDrawingTool,
+} from '../../utils/drawingToolDocs';
 import {
   CustomUserScript,
   IndicatorsMarketplaceModal,
@@ -517,6 +526,52 @@ export function ChartWorkspace({
     () => pineScripts.find((p) => p.id === pineSettingsScriptId) ?? null,
     [pineScripts, pineSettingsScriptId]
   );
+
+  const [favoriteDrawingTools, setFavoriteDrawingTools] = useState<DrawableToolId[]>(() =>
+    loadFavoriteDrawingTools()
+  );
+  const [showFavoritesBar, setShowFavoritesBar] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem(SHOW_FAVORITES_BAR_STORAGE_KEY);
+      if (saved === 'false') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
+  const [favoritesPeekSeq, setFavoritesPeekSeq] = useState<number>(0);
+  const [helpModalToolId, setHelpModalToolId] = useState<DrawableToolId | null>(null);
+
+  const handleToggleFavoriteTool = useCallback((toolId: DrawableToolId) => {
+    setFavoriteDrawingTools((prev) => {
+      const next = toggleFavoriteDrawingTool(prev, toolId);
+      saveFavoriteDrawingTools(next);
+      return next;
+    });
+    setShowFavoritesBar(true);
+    try {
+      window.localStorage.setItem(SHOW_FAVORITES_BAR_STORAGE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    setFavoritesPeekSeq((s) => s + 1);
+  }, []);
+
+  const handleToggleFavoritesBar = useCallback(() => {
+    setShowFavoritesBar((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SHOW_FAVORITES_BAR_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      if (next) {
+        setFavoritesPeekSeq((s) => s + 1);
+      }
+      return next;
+    });
+  }, []);
 
   const [showDrawingsPanel, setShowDrawingsPanel] = useState(true);
 
@@ -3746,6 +3801,11 @@ export function ChartWorkspace({
             }
           }}
           drawingCount={activeDrawings.length}
+          favoriteTools={favoriteDrawingTools}
+          onToggleFavoriteTool={handleToggleFavoriteTool}
+          showFavoritesBar={showFavoritesBar}
+          onToggleFavoritesBar={handleToggleFavoritesBar}
+          onOpenToolHelp={(toolId) => setHelpModalToolId(toolId)}
         />
         )}
 
@@ -4006,77 +4066,93 @@ export function ChartWorkspace({
               />
             )}
 
+            {/* Draggable Hover-Reveal Favorite Drawing Tools Toolbar */}
+            {showFavoritesBar && (
+              <FavoriteDrawingToolbar
+                favoriteTools={favoriteDrawingTools}
+                activeTool={activeTool}
+                zoomMode={zoomMode}
+                peekSeq={favoritesPeekSeq}
+                onSelectTool={(toolId) => {
+                  if (zoomMode) setZoomMode(false);
+                  handleSelectTool(toolId);
+                }}
+              />
+            )}
+
             {/* Floating Chart Navigation Controls Bar (Bottom-Center of Chart) */}
             {replay.phase !== 'active' &&
-              (visualSettings.navigationButtonsVisibility ?? 'always') !== 'hidden' && (
-              <div
-                className={`hidden sm:flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-[var(--bg-surface)]/92 backdrop-blur-[2px] border border-[var(--border-subtle)] shadow-lg absolute bottom-8 left-1/2 -translate-x-1/2 z-20 transition-opacity ${
-                  visualSettings.navigationButtonsVisibility === 'hover'
-                    ? 'opacity-0 group-hover/chartpane:opacity-100 focus-within:opacity-100'
-                    : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-label="Scroll Left"
-                  onClick={() => issueNav('scroll_left')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Zoom out (Ctrl + Down Arrow)"
-                  onClick={() => issueNav('zoom_out')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Zoom in (Ctrl + Up Arrow)"
-                  onClick={() => issueNav('zoom_in')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Scroll Right"
-                  onClick={() => issueNav('scroll_right')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-                <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
-                <button
-                  type="button"
-                  aria-label="Fit Chart to Screen"
-                  onClick={() => issueNav('fit')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <Maximize className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Reset Chart View"
-                  onClick={() => issueNav('reset')}
-                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Crosshair Mode: ${crosshairEnabled ? 'ON' : 'OFF'}`}
-                  onClick={() => setCrosshairEnabled((v) => !v)}
-                  className={`p-1.5 rounded cursor-pointer ${
-                    crosshairEnabled
-                      ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+              (visualSettings.navigationButtonsVisibility ?? 'hover') !== 'hidden' && (
+              <div className="hidden sm:flex group/navpill absolute bottom-5 left-1/2 -translate-x-1/2 z-20 pt-4 pb-3 px-6">
+                <div
+                  className={`flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-[var(--bg-surface)]/92 backdrop-blur-[2px] border border-[var(--border-subtle)] shadow-lg transition-opacity duration-200 ${
+                    (visualSettings.navigationButtonsVisibility ?? 'hover') === 'hover'
+                      ? 'opacity-0 group-hover/navpill:opacity-100 focus-within:opacity-100'
+                      : 'opacity-100'
                   }`}
                 >
-                  <Crosshair className="w-3.5 h-3.5" />
-                </button>
+                  <button
+                    type="button"
+                    aria-label="Scroll Left"
+                    onClick={() => issueNav('scroll_left')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Zoom out (Ctrl + Down Arrow)"
+                    onClick={() => issueNav('zoom_out')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Zoom in (Ctrl + Up Arrow)"
+                    onClick={() => issueNav('zoom_in')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Scroll Right"
+                    onClick={() => issueNav('scroll_right')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
+                  <button
+                    type="button"
+                    aria-label="Fit Chart to Screen"
+                    onClick={() => issueNav('fit')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <Maximize className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reset Chart View"
+                    onClick={() => issueNav('reset')}
+                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Crosshair Mode: ${crosshairEnabled ? 'ON' : 'OFF'}`}
+                    onClick={() => setCrosshairEnabled((v) => !v)}
+                    className={`p-1.5 rounded cursor-pointer ${
+                      crosshairEnabled
+                        ? 'bg-[#2962FF]/15 text-[#2962FF]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                    }`}
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -4608,6 +4684,18 @@ export function ChartWorkspace({
         script={pineSettingsScript}
         onClose={() => setPineSettingsScriptId(null)}
         onSaveOverrides={updatePineScriptInputs}
+      />
+
+      <DrawingToolHelpModal
+        toolId={helpModalToolId}
+        isFavorite={helpModalToolId ? favoriteDrawingTools.includes(helpModalToolId) : false}
+        onClose={() => setHelpModalToolId(null)}
+        onSelectToolId={(nextId) => setHelpModalToolId(nextId)}
+        onUseTool={(toolId) => {
+          if (zoomMode) setZoomMode(false);
+          handleSelectTool(toolId);
+        }}
+        onToggleFavorite={handleToggleFavoriteTool}
       />
     </div>
   );

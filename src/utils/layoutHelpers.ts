@@ -177,7 +177,7 @@ export function buildLayoutDataDocument(input: {
           ? Math.max(10, Math.min(14, Math.round(input.visualSettings.scaleFontSize)))
           : 11,
       scaleLinesColor: input.visualSettings.scaleLinesColor ?? '',
-      navigationButtonsVisibility: input.visualSettings.navigationButtonsVisibility ?? 'always',
+      navigationButtonsVisibility: input.visualSettings.navigationButtonsVisibility ?? 'hover',
       paneButtonsVisibility: input.visualSettings.paneButtonsVisibility ?? 'hover',
       tradingBuySellButtons: input.visualSettings.tradingBuySellButtons ?? true,
       tradingShowPositions: input.visualSettings.tradingShowPositions ?? true,
@@ -341,7 +341,7 @@ export function applyLayoutSettingsToVisual(
     scaleLinesColor:
       typeof s.scaleLinesColor === 'string' ? s.scaleLinesColor : fallback.scaleLinesColor ?? '',
     navigationButtonsVisibility:
-      s.navigationButtonsVisibility ?? fallback.navigationButtonsVisibility ?? 'always',
+      s.navigationButtonsVisibility ?? fallback.navigationButtonsVisibility ?? 'hover',
     paneButtonsVisibility: s.paneButtonsVisibility ?? fallback.paneButtonsVisibility ?? 'hover',
     tradingBuySellButtons:
       typeof s.tradingBuySellButtons === 'boolean'

@@ -4,10 +4,12 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  HelpCircle,
   Infinity as InfinityIcon,
   Layers,
   Lock,
   MousePointer2,
+  Star,
   Trash2,
   Undo2,
   Unlock,
@@ -82,6 +84,11 @@ export interface DrawingToolbarProps {
   objectManagerOpen: boolean;
   onToggleObjectManager: () => void;
   drawingCount: number;
+  favoriteTools?: Exclude<DrawingTool, 'cursor'>[];
+  onToggleFavoriteTool?: (tool: Exclude<DrawingTool, 'cursor'>) => void;
+  showFavoritesBar?: boolean;
+  onToggleFavoritesBar?: () => void;
+  onOpenToolHelp?: (tool: Exclude<DrawingTool, 'cursor'>) => void;
 }
 
 const CURSOR_OPTIONS: {
@@ -203,8 +210,14 @@ export function DrawingToolbar({
   objectManagerOpen,
   onToggleObjectManager,
   drawingCount,
+  favoriteTools = [],
+  onToggleFavoriteTool,
+  showFavoritesBar = false,
+  onToggleFavoritesBar,
+  onOpenToolHelp,
 }: DrawingToolbarProps) {
   const railGroups = useMemo(() => buildRailGroups(), []);
+  const favoriteSet = useMemo(() => new Set(favoriteTools), [favoriteTools]);
   const [groupLastTool, setGroupLastTool] = useState<
     Record<RailGroupDef['id'], Exclude<DrawingTool, 'cursor'>>
   >({
@@ -326,27 +339,71 @@ export function DrawingToolbar({
             {section.tools.map((tool) => {
               const Icon = tool.icon;
               const isSelected = activeTool === tool.id && !zoomMode;
+              const isFav = favoriteSet.has(tool.id);
               return (
-                <button
+                <div
                   key={tool.id}
-                  type="button"
-                  onClick={() => handleChooseToolFromFlyout(group.id, tool.id)}
-                  className={`w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-xs transition-colors cursor-pointer ${
+                  className={`group/toolrow w-full px-2 py-0.5 flex items-center justify-between gap-1 text-xs transition-colors ${
                     isSelected
                       ? 'bg-[#2962FF]/18 text-[#2962FF] font-medium'
                       : 'text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0 opacity-85" />
-                    <span className="truncate">{tool.name}</span>
-                  </span>
-                  {tool.shortcut && (
-                    <kbd className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
-                      {tool.shortcut}
-                    </kbd>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChooseToolFromFlyout(group.id, tool.id)}
+                    className="flex-1 min-w-0 py-1 px-1 flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0 opacity-85" />
+                      <span className="truncate">{tool.name}</span>
+                    </span>
+                    {tool.shortcut && (
+                      <kbd className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                        {tool.shortcut}
+                      </kbd>
+                    )}
+                  </button>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onOpenToolHelp && (
+                      <button
+                        type="button"
+                        aria-label={`Help for ${tool.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenToolHelp(tool.id);
+                          setOpenMenu(null);
+                        }}
+                        className="w-6 h-6 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/10 dark:hover:bg-white/10 opacity-0 group-hover/toolrow:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {onToggleFavoriteTool && (
+                      <button
+                        type="button"
+                        aria-label={
+                          isFav
+                            ? `Remove ${tool.name} from favorites`
+                            : `Add ${tool.name} to favorites`
+                        }
+                        aria-pressed={isFav}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavoriteTool(tool.id);
+                        }}
+                        className={`w-6 h-6 rounded flex items-center justify-center transition-all cursor-pointer ${
+                          isFav
+                            ? 'text-[#F0B90B] opacity-100 hover:bg-[#F0B90B]/15'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/10 dark:hover:bg-white/10 opacity-0 group-hover/toolrow:opacity-100 focus-visible:opacity-100'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -675,6 +732,27 @@ export function DrawingToolbar({
               </span>
             )}
           </button>
+
+          {/* Show / Hide Favorite Drawing Tools Toolbar (TradingView bottom star) */}
+          {onToggleFavoritesBar && (
+            <button
+              type="button"
+              aria-label={
+                showFavoritesBar
+                  ? 'Hide favorite drawing tools toolbar'
+                  : 'Show favorite drawing tools toolbar'
+              }
+              aria-pressed={showFavoritesBar}
+              onClick={onToggleFavoritesBar}
+              className={`relative w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+                showFavoritesBar
+                  ? 'bg-[#F0B90B]/15 text-[#F0B90B]'
+                  : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
+              }`}
+            >
+              <Star className={`w-[17px] h-[17px] ${showFavoritesBar ? 'fill-current' : ''}`} />
+            </button>
+          )}
         </div>
 
         {/* FLYOUT POPOVER: CURSOR OPTIONS */}
@@ -726,7 +804,7 @@ export function DrawingToolbar({
           <div
             role="menu"
             style={{ top: menuTop }}
-            className="absolute left-[50px] ml-1 w-64 max-h-[72vh] flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50 overflow-hidden"
+            className="absolute left-[50px] ml-1 w-[276px] max-h-[72vh] flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50 overflow-hidden"
           >
             <div className="overflow-y-auto flex-1">{renderSectionedFlyout(activeGroupObj)}</div>
           </div>
@@ -896,30 +974,70 @@ export function DrawingToolbar({
                 (tool) => {
                   const Icon = tool.icon;
                   const isSelected = activeTool === tool.id;
+                  const isFav = favoriteSet.has(tool.id);
                   return (
-                    <button
+                    <div
                       key={tool.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectTool(tool.id);
-                        setMobileDrawerOpen(false);
-                      }}
-                      className={`w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-xs transition-colors cursor-pointer ${
+                      className={`w-full px-2 py-0.5 flex items-center justify-between gap-1 text-xs transition-colors ${
                         isSelected
                           ? 'bg-[#2962FF]/15 text-[#2962FF] font-medium'
                           : 'text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
-                        <span className="truncate">{tool.name}</span>
-                      </span>
-                      {tool.shortcut && (
-                        <kbd className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
-                          {tool.shortcut}
-                        </kbd>
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectTool(tool.id);
+                          setMobileDrawerOpen(false);
+                        }}
+                        className="flex-1 min-w-0 py-1 px-1 flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                          <span className="truncate">{tool.name}</span>
+                        </span>
+                        {tool.shortcut && (
+                          <kbd className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                            {tool.shortcut}
+                          </kbd>
+                        )}
+                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onOpenToolHelp && (
+                          <button
+                            type="button"
+                            aria-label={`Help for ${tool.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenToolHelp(tool.id);
+                              setMobileDrawerOpen(false);
+                            }}
+                            className="w-7 h-7 rounded flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <HelpCircle className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onToggleFavoriteTool && (
+                          <button
+                            type="button"
+                            aria-label={
+                              isFav
+                                ? `Remove ${tool.name} from favorites`
+                                : `Add ${tool.name} to favorites`
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFavoriteTool(tool.id);
+                            }}
+                            className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer ${
+                              isFav ? 'text-[#F0B90B]' : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   );
                 }
               )}
