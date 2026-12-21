@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: kestrel-backend-express
+    runtime: docker
+    rootDir: backend-express
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8080"
+      - key: DB_SSL
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: APP_PUBLIC_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: MARKETDATA_PROVIDER
+        value: live
+      - key: BINANCE_ENABLED
+        value: "true"
+      - key: BIQUOTE_ENABLED
+        value: "true"
+      - key: BIQUOTE_BASE_URL
+        value: https://biquote.io
+      - key: TWELVEDATA_API_KEY
+        sync: false
+      - key: FINNHUB_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false

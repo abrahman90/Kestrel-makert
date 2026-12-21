@@ -1,0 +1,1018 @@
+import WebSocket from 'ws';
+import { query } from '../../db/pool.js';
+import { config } from '../../config.js';
+import { MemoryLruCache } from '../../cache/memoryStore.js';
+import {
+  CandleDto,
+  eventBus,
+  TIMEFRAME_SECONDS,
+  Timeframe,
+  VALID_TIMEFRAMES,
+} from '../eventBus.js';
+import {
+  biquoteClient,
+  effectiveBiquotePrice,
+  ProviderHealthView,
+  supportsBiquoteSymbol,
+} from './biquoteClient.js';
+
+export interface SymbolMeta {
+  id: number;
+  symbol: string;
+  name: string;
+  exchange: string;
+  assetClass: string;
+  category: 'Indices' | 'Forex' | 'Crypto' | 'Stocks' | 'Commodities';
+  sector: string;
+  decimals: number;
+  active: boolean;
+}
+
+export interface LiveQuote {
+  symbol: string;
+  price: number;
+  prevClose: number;
+  bid: number;
+  ask: number;
+  high24h: number;
+  low24h: number;
+  volume24h: number;
+  dataSource: string;
+  dataStatus: 'LIVE' | 'POLLED' | 'SIMULATED';
+  lastTickAtSec: number;
+}
+
+const DEFAULT_PRICES: Record<string, number> = {
+  SPX: 5980.25,
+  NDX: 21140.5,
+  DJI: 43820.1,
+  DAX: 20345.0,
+  FTSE: 8312.4,
+  'EUR/USD': 1.07485,
+  'GBP/USD': 1.27345,
+  'USD/JPY': 153.425,
+  'AUD/USD': 0.64815,
+  'USD/CHF': 0.88425,
+  'GBP/JPY': 207.885,
+  'EUR/CAD': 1.54925,
+  'NZD/USD': 0.58725,
+  'USD/ZAR': 18.1425,
+  'BTC/USD': 96500.0,
+  'ETH/USD': 3680.0,
+  'SOL/USD': 224.5,
+  'XRP/USD': 2.385,
+  'AVAX/USD': 46.2,
+  NVDA: 138.45,
+  AAPL: 247.8,
+  MSFT: 446.2,
+  TSLA: 389.5,
+  AMZN: 226.4,
+  META: 618.9,
+  'XAU/USD': 2662.4,
+  'XAG/USD': 31.18,
+  WTI: 70.45,
+  BRENT: 73.9,
+  NGAS: 3.245,
+};
+
+const BINANCE_TO_KESTREL: Record<string, string> = {
+  BTCUSDT: 'BTC/USD',
+  ETHUSDT: 'ETH/USD',
+  SOLUSDT: 'SOL/USD',
+  XRPUSDT: 'XRP/USD',
+  AVAXUSDT: 'AVAX/USD',
+};
+
+const KESTREL_TO_BINANCE: Record<string, string> = Object.fromEntries(
+  Object.entries(BINANCE_TO_KESTREL).map(([k, v]) => [v, k])
+);
+
+const BINANCE_INTERVAL: Record<Timeframe, string> = {
+  '1m': '1m',
+  '5m': '5m',
+  '15m': '15m',
+  '30m': '30m',
+  '1h': '1h',
+  '4h': '4h',
+  '1D': '1d',
+  '1W': '1w',
+  '1M': '1M',
+};
+
+const TWELVEDATA_INTERVAL: Record<Timeframe, string> = {
+  '1m': '1min',
+  '5m': '5min',
+  '15m': '15min',
+  '30m': '30min',
+  '1h': '1h',
+  '4h': '4h',
+  '1D': '1day',
+  '1W': '1week',
+  '1M': '1month',
+};
+
+function mapAssetClassToCategory(assetClass: string): SymbolMeta['category'] {
+  switch (assetClass.toUpperCase()) {
+    case 'INDEX':
+      return 'Indices';
+    case 'FOREX':
+      return 'Forex';
+    case 'CRYPTO':
+      return 'Crypto';
+    case 'STOCK':
+      return 'Stocks';
+    case 'COMMODITY':
+      return 'Commodities';
+    default:
+      return 'Forex';
+  }
+}
+
+export function roundToDecimals(val: number, decimals: number): number {
+  const factor = Math.pow(10, Math.max(0, decimals));
+  return Math.round(val * factor) / factor;
+}
+
+export function spreadForSymbol(meta: SymbolMeta, price: number): number {
+  if (meta.category === 'Forex') {
+    const pip = meta.decimals === 3 ? 0.01 : 0.0001;
+    return pip * 0.8;
+  }
+  if (meta.category === 'Crypto') return price * 0.00015;
+  return Math.max(Math.pow(10, -meta.decimals), price * 0.0001);
+}
+
+/**
+ * Generates realistic, non-flat OHLC candles deterministically anchored to `anchorPrice`
+ * when an external REST history provider is unavailable or unconfigured.
+ */
+export function generateRealisticCandles(
+  symbol: string,
+  timeframe: Timeframe,
+  decimals: number,
+  count: number,
+  endTimeSec: number,
+  anchorPrice: number
+): CandleDto[] {
+  const tfSec = TIMEFRAME_SECONDS[timeframe];
+  const alignedEnd = Math.floor(endTimeSec / tfSec) * tfSec;
+  const volScale = Math.sqrt(tfSec / 300) * 0.0012;
+
+  // Deterministic seed per symbol so pagination stays consistent
+  let seed = 0;
+  for (let i = 0; i < symbol.length; i++) seed = (seed * 31 + symbol.charCodeAt(i)) >>> 0;
+
+  const bars: CandleDto[] = new Array(count);
+  let cursor = anchorPrice;
+
+  // Walk backwards from latest bar so the newest bar closes cleanly at anchorPrice
+  for (let i = count - 1; i >= 0; i--) {
+    const barTime = alignedEnd - (count - 1 - i) * tfSec;
+    const h = Math.sin((barTime / tfSec + seed) * 0.173) * 0.6 + Math.cos((barTime / tfSec) * 0.071 + seed) * 0.4;
+    const step = cursor * volScale * h;
+    const close = roundToDecimals(cursor, decimals);
+    const open = roundToDecimals(Math.max(0.0001, cursor - step), decimals);
+    const wickUp = Math.abs(cursor * volScale * (0.45 + Math.abs(Math.sin(barTime * 0.013 + seed)) * 0.7));
+    const wickDown = Math.abs(cursor * volScale * (0.45 + Math.abs(Math.cos(barTime * 0.019 + seed)) * 0.7));
+    const high = roundToDecimals(Math.max(open, close) + wickUp, decimals);
+    const low = roundToDecimals(Math.max(0.0001, Math.min(open, close) - wickDown), decimals);
+    const volume = Math.max(12, Math.round(180 + Math.abs(h) * 650));
+
+    bars[i] = {
+      time: barTime,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      dataSource: 'simulated',
+    };
+    cursor = open;
+  }
+
+  return bars;
+}
+
+class MarketDataEngine {
+  private symbolsByName = new Map<string, SymbolMeta>();
+  private quotes = new Map<string, LiveQuote>();
+  private formingCandles = new Map<string, CandleDto>(); // `${symbol}|${tf}`
+  private latestWindowCache = new MemoryLruCache<{ candles: CandleDto[]; dataSource: string }>(120, 15_000);
+  private backfillInFlight = new Set<string>();
+  private lastTickByProvider = new Map<string, number>();
+  private binanceWs: WebSocket | null = null;
+  private binanceReconnectTimer: NodeJS.Timeout | null = null;
+  private biquoteTimer: NodeJS.Timeout | null = null;
+  private biquotePollBusy = false;
+  private simTimer: NodeJS.Timeout | null = null;
+  private closedMarkets = new Set<string>();
+  private started = false;
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    await this.reloadSymbols();
+
+    // Start live Binance crypto WebSocket if enabled
+    if (config.marketData.mode !== 'simulated' && config.marketData.binanceEnabled) {
+      this.connectBinanceWs();
+    }
+
+    // Start live Biquote polling for Forex, Metals (XAU/USD, XAG/USD), Commodities & Indices
+    if (biquoteClient.isConfigured()) {
+      void this.pollBiquoteTicks();
+      const pollMs = Math.max(1500, config.marketData.biquotePollMs);
+      this.biquoteTimer = setInterval(() => void this.pollBiquoteTicks(), pollMs);
+    }
+
+    // Lightweight 1.5s fallback tick loop only for symbols without fresh live provider ticks
+    this.simTimer = setInterval(() => this.emitFallbackTicks(), 1500);
+  }
+
+  stop(): void {
+    this.started = false;
+    if (this.simTimer) {
+      clearInterval(this.simTimer);
+      this.simTimer = null;
+    }
+    if (this.biquoteTimer) {
+      clearInterval(this.biquoteTimer);
+      this.biquoteTimer = null;
+    }
+    if (this.binanceReconnectTimer) {
+      clearTimeout(this.binanceReconnectTimer);
+      this.binanceReconnectTimer = null;
+    }
+    if (this.binanceWs) {
+      try {
+        this.binanceWs.close();
+      } catch {
+        // ignore
+      }
+      this.binanceWs = null;
+    }
+  }
+
+  async reloadSymbols(): Promise<void> {
+    const res = await query<{
+      id: number;
+      symbol: string;
+      name: string;
+      exchange: string;
+      asset_class: string;
+      sector: string;
+      price_scale: number;
+      active: boolean;
+    }>('SELECT id, symbol, name, exchange, asset_class, sector, price_scale, active FROM symbols WHERE active = TRUE ORDER BY id ASC');
+
+    this.symbolsByName.clear();
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    for (const row of res.rows) {
+      const meta: SymbolMeta = {
+        id: row.id,
+        symbol: row.symbol,
+        name: row.name,
+        exchange: row.exchange,
+        assetClass: row.asset_class,
+        category: mapAssetClassToCategory(row.asset_class),
+        sector: row.sector,
+        decimals: row.price_scale,
+        active: row.active,
+      };
+      this.symbolsByName.set(row.symbol, meta);
+
+      if (!this.quotes.has(row.symbol)) {
+        const base = DEFAULT_PRICES[row.symbol] ?? 100;
+        const spread = spreadForSymbol(meta, base);
+        this.quotes.set(row.symbol, {
+          symbol: row.symbol,
+          price: base,
+          prevClose: roundToDecimals(base * 0.9985, meta.decimals),
+          bid: roundToDecimals(base, meta.decimals),
+          ask: roundToDecimals(base + spread, meta.decimals),
+          high24h: roundToDecimals(base * 1.006, meta.decimals),
+          low24h: roundToDecimals(base * 0.994, meta.decimals),
+          volume24h: 125_000,
+          dataSource: KESTREL_TO_BINANCE[row.symbol] && config.marketData.binanceEnabled ? 'binance' : 'simulated',
+          dataStatus: KESTREL_TO_BINANCE[row.symbol] && config.marketData.binanceEnabled ? 'LIVE' : 'SIMULATED',
+          lastTickAtSec: nowSec,
+        });
+      }
+    }
+  }
+
+  getSymbolMeta(symbol: string): SymbolMeta | undefined {
+    return this.symbolsByName.get(symbol.toUpperCase());
+  }
+
+  listInstruments(category?: string, search?: string) {
+    const q = search?.trim().toLowerCase() || '';
+    const cat = category && category !== 'All' ? category.toLowerCase() : '';
+    const result = [];
+
+    for (const meta of this.symbolsByName.values()) {
+      if (cat && meta.category.toLowerCase() !== cat) continue;
+      if (
+        q &&
+        !meta.symbol.toLowerCase().includes(q) &&
+        !meta.name.toLowerCase().includes(q) &&
+        !meta.sector.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      result.push(this.toInstrumentDto(meta));
+    }
+    return result;
+  }
+
+  getQuotes(symbols: string[]) {
+    const out = [];
+    for (const raw of symbols) {
+      const meta = this.symbolsByName.get(raw.trim().toUpperCase());
+      if (meta) out.push(this.toInstrumentDto(meta));
+    }
+    return out;
+  }
+
+  getLivePrice(symbol: string): number | null {
+    const q = this.quotes.get(symbol.trim().toUpperCase());
+    return q ? q.price : null;
+  }
+
+  getLastTickTimeByProvider(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [prov, tsSec] of this.lastTickByProvider.entries()) {
+      out[prov] = new Date(tsSec * 1000).toISOString();
+    }
+    return out;
+  }
+
+  clearCaches(): void {
+    this.latestWindowCache.clear();
+  }
+
+  getMarketStatus() {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const binanceLast = this.lastTickByProvider.get('binance') ?? null;
+    const binanceHealth: ProviderHealthView = {
+      providerName: 'binance',
+      status:
+        !config.marketData.binanceEnabled || config.marketData.mode === 'simulated'
+          ? 'DISABLED'
+          : binanceLast && nowSec - binanceLast < 30
+            ? 'HEALTHY'
+            : 'DEGRADED',
+      lastSuccessAt: binanceLast ? new Date(binanceLast * 1000).toISOString() : null,
+      lastFailureAt: null,
+      lastHealthCheckAt: new Date().toISOString(),
+      consecutiveFailures: 0,
+      nextRetryAt: null,
+      errorCategory: null,
+      lastHttpStatus: null,
+      lastErrorSummary: null,
+    };
+
+    const twelveDataHealth: ProviderHealthView = {
+      providerName: 'twelvedata',
+      status: config.marketData.twelveDataApiKey ? 'HEALTHY' : 'DISABLED',
+      lastSuccessAt: this.lastTickByProvider.has('twelvedata')
+        ? new Date(this.lastTickByProvider.get('twelvedata')! * 1000).toISOString()
+        : null,
+      lastFailureAt: null,
+      lastHealthCheckAt: new Date().toISOString(),
+      consecutiveFailures: 0,
+      nextRetryAt: null,
+      errorCategory: null,
+      lastHttpStatus: null,
+      lastErrorSummary: null,
+    };
+
+    return {
+      provider: config.marketData.mode,
+      redisAvailable: false,
+      redisCircuitState: 'IN_MEMORY',
+      twelveDataConfigured: Boolean(config.marketData.twelveDataApiKey),
+      twelveDataCircuitState: config.marketData.twelveDataApiKey ? 'CLOSED' : 'DISABLED',
+      twelveDataMinuteCreditsUsed: 0,
+      twelveDataDailyCreditsUsed: 0,
+      unsupportedSymbols: [],
+      supportedSymbols: [...this.symbolsByName.keys()],
+      providers: {
+        binance: binanceHealth,
+        biquote: biquoteClient.getHealth(),
+        twelvedata: twelveDataHealth,
+      },
+    };
+  }
+
+  private async pollBiquoteTicks(): Promise<void> {
+    if (this.biquotePollBusy || !this.started) return;
+    this.biquotePollBusy = true;
+    try {
+      const bqSymbols = [...this.symbolsByName.keys()].filter((s) => supportsBiquoteSymbol(s));
+      if (bqSymbols.length === 0) return;
+      const ticks = await biquoteClient.fetchLatestTicks(bqSymbols);
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const t of ticks) {
+        const meta = this.symbolsByName.get(t.canonicalSymbol);
+        if (!meta) continue;
+        if (t.marketState === 'closed') {
+          this.closedMarkets.add(meta.symbol);
+          continue;
+        }
+        this.closedMarkets.delete(meta.symbol);
+        const preferBid = meta.category === 'Forex';
+        const price = effectiveBiquotePrice(t, preferBid);
+        if (!Number.isFinite(price) || price <= 0) continue;
+        const prev = this.quotes.get(meta.symbol);
+        const rounded = roundToDecimals(price, meta.decimals);
+        // Avoid emitting redundant unchanged ticks when price & bid/ask haven't moved
+        if (prev && prev.dataSource === 'biquote' && prev.price === rounded && nowSec - prev.lastTickAtSec < 15) {
+          continue;
+        }
+        this.ingestTick(meta.symbol, rounded, 1, t.timestampSec || nowSec, 'biquote', t.bid, t.ask);
+      }
+    } catch {
+      // non-fatal poll failure
+    } finally {
+      this.biquotePollBusy = false;
+    }
+  }
+
+  private toInstrumentDto(meta: SymbolMeta) {
+    const q = this.quotes.get(meta.symbol);
+    const price = q?.price ?? DEFAULT_PRICES[meta.symbol] ?? 100;
+    const prevClose = q?.prevClose ?? price;
+    const change = roundToDecimals(price - prevClose, meta.decimals);
+    const changePercent = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
+    const spread = spreadForSymbol(meta, price);
+    const bid = q?.bid ?? price;
+    const ask = q?.ask ?? roundToDecimals(price + spread, meta.decimals);
+    const pipLabel =
+      meta.category === 'Forex'
+        ? `${((ask - bid) / (meta.decimals === 3 ? 0.01 : 0.0001)).toFixed(1)} pips`
+        : `${(ask - bid).toFixed(meta.decimals)}`;
+
+    const rsi14 = Number(Math.max(15, Math.min(85, 50 + changePercent * 6.5)).toFixed(1));
+    const maSignal: 'Strong Buy' | 'Buy' | 'Neutral' | 'Sell' | 'Strong Sell' =
+      changePercent >= 1.2
+        ? 'Strong Buy'
+        : changePercent >= 0.25
+          ? 'Buy'
+          : changePercent <= -1.2
+            ? 'Strong Sell'
+            : changePercent <= -0.25
+              ? 'Sell'
+              : 'Neutral';
+    const vol24 = q?.volume24h ?? 100_000;
+    const volumeLabel =
+      vol24 >= 1_000_000_000
+        ? `${(vol24 / 1_000_000_000).toFixed(2)}B`
+        : vol24 >= 1_000_000
+          ? `${(vol24 / 1_000_000).toFixed(2)}M`
+          : vol24 >= 1_000
+            ? `${(vol24 / 1_000).toFixed(1)}K`
+            : String(Math.round(vol24));
+
+    return {
+      symbol: meta.symbol,
+      name: meta.name,
+      exchange: meta.exchange,
+      category: meta.category,
+      price,
+      prevClose,
+      change,
+      changePercent,
+      high24h: q?.high24h ?? price,
+      low24h: q?.low24h ?? price,
+      high52w: roundToDecimals(price * 1.18, meta.decimals),
+      low52w: roundToDecimals(price * 0.82, meta.decimals),
+      bid,
+      ask,
+      spread: pipLabel,
+      volume24h: vol24,
+      volumeLabel,
+      avgVolume: 150_000,
+      marketCap: undefined,
+      marketCapLabel: '—',
+      rsi14,
+      macd: 0,
+      ema20: price,
+      ema50: price,
+      sma200: price,
+      maSignal,
+      signal: maSignal,
+      status: this.closedMarkets.has(meta.symbol)
+        ? 'Closed'
+        : meta.category === 'Crypto'
+          ? '24/7'
+          : 'Open',
+      sector: meta.sector,
+      sectorOrBase: meta.sector,
+      sparkline: [prevClose, roundToDecimals((prevClose + price) / 2, meta.decimals), price],
+      decimals: meta.decimals,
+      dataSource: q?.dataSource ?? 'simulated',
+      dataStatus: q?.dataStatus ?? 'SIMULATED',
+      dataState: q?.dataStatus ?? 'SIMULATED',
+      providerName: q?.dataSource ?? 'simulated',
+      lastUpdatedAt: q ? new Date(q.lastTickAtSec * 1000).toISOString() : new Date().toISOString(),
+      lastTickAt: q ? new Date(q.lastTickAtSec * 1000).toISOString() : new Date().toISOString(),
+    };
+  }
+
+  private connectBinanceWs(): void {
+    const streams = Object.keys(BINANCE_TO_KESTREL)
+      .map((s) => `${s.toLowerCase()}@trade`)
+      .join('/');
+    const url = `wss://stream.binance.com:9443/stream?streams=${streams}`;
+
+    try {
+      const ws = new WebSocket(url);
+      this.binanceWs = ws;
+
+      ws.on('message', (raw) => {
+        try {
+          const parsed = JSON.parse(String(raw)) as {
+            data?: { s?: string; p?: string; q?: string; T?: number };
+          };
+          const d = parsed.data;
+          if (!d?.s || !d.p) return;
+          const kestrelSym = BINANCE_TO_KESTREL[d.s.toUpperCase()];
+          if (!kestrelSym) return;
+          const price = Number(d.p);
+          if (!Number.isFinite(price) || price <= 0) return;
+          const vol = Number(d.q) || 1;
+          const timeSec = d.T ? Math.floor(d.T / 1000) : Math.floor(Date.now() / 1000);
+          this.ingestTick(kestrelSym, price, vol, timeSec, 'binance');
+        } catch {
+          // ignore malformed WS frames
+        }
+      });
+
+      ws.on('close', () => {
+        if (!this.started) return;
+        this.binanceReconnectTimer = setTimeout(() => this.connectBinanceWs(), 5_000);
+      });
+
+      ws.on('error', () => {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      });
+    } catch {
+      if (this.started) {
+        this.binanceReconnectTimer = setTimeout(() => this.connectBinanceWs(), 10_000);
+      }
+    }
+  }
+
+  private emitFallbackTicks(): void {
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const meta of this.symbolsByName.values()) {
+      const q = this.quotes.get(meta.symbol);
+      if (!q) continue;
+      // Do not fabricate ticks for closed markets
+      if (this.closedMarkets.has(meta.symbol)) continue;
+      // Skip symbols receiving fresh live Binance or Biquote ticks
+      if ((q.dataSource === 'binance' || q.dataSource === 'biquote') && nowSec - q.lastTickAtSec < 20) {
+        continue;
+      }
+
+      const drift = (Math.random() - 0.5) * q.price * 0.00025;
+      const nextPrice = roundToDecimals(Math.max(0.0001, q.price + drift), meta.decimals);
+      this.ingestTick(meta.symbol, nextPrice, 1, nowSec, 'simulated');
+    }
+  }
+
+  ingestTick(
+    symbol: string,
+    price: number,
+    volume: number,
+    timeSec: number,
+    provider: string,
+    explicitBid?: number,
+    explicitAsk?: number
+  ): void {
+    const meta = this.symbolsByName.get(symbol);
+    if (!meta) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rounded = roundToDecimals(price, meta.decimals);
+    const spread = spreadForSymbol(meta, rounded);
+    const bid = explicitBid && explicitBid > 0 ? roundToDecimals(explicitBid, meta.decimals) : rounded;
+    const ask =
+      explicitAsk && explicitAsk >= bid
+        ? roundToDecimals(explicitAsk, meta.decimals)
+        : roundToDecimals(rounded + spread, meta.decimals);
+
+    const prev = this.quotes.get(symbol);
+    const updated: LiveQuote = {
+      symbol,
+      price: rounded,
+      prevClose: prev?.prevClose ?? rounded,
+      bid,
+      ask,
+      high24h: prev ? Math.max(prev.high24h, rounded) : rounded,
+      low24h: prev ? Math.min(prev.low24h, rounded) : rounded,
+      volume24h: (prev?.volume24h ?? 0) + Math.max(1, volume),
+      dataSource: provider,
+      dataStatus: provider === 'binance' || provider === 'biquote' ? 'LIVE' : 'SIMULATED',
+      lastTickAtSec: nowSec,
+    };
+    this.quotes.set(symbol, updated);
+    const prevProvTs = this.lastTickByProvider.get(provider) ?? 0;
+    if (nowSec > prevProvTs) {
+      this.lastTickByProvider.set(provider, nowSec);
+    }
+
+    eventBus.emitTick({
+      symbol,
+      price: rounded,
+      bid,
+      ask,
+      volume: Math.max(1, volume),
+      time: timeSec,
+      receivedTime: nowSec,
+      provider,
+      tickType: 'TRADE',
+    });
+
+    // Update forming candles across active timeframes and fan out
+    for (const tf of VALID_TIMEFRAMES) {
+      const key = `${symbol}|${tf}`;
+      const existing = this.formingCandles.get(key);
+      if (!existing) continue;
+      const tfSec = TIMEFRAME_SECONDS[tf];
+      const bucket = Math.floor(timeSec / tfSec) * tfSec;
+      if (bucket < existing.time) continue;
+
+      if (bucket === existing.time) {
+        existing.high = Math.max(existing.high, rounded);
+        existing.low = Math.min(existing.low, rounded);
+        existing.close = rounded;
+        existing.volume = Number((existing.volume + Math.max(1, volume)).toFixed(4));
+        eventBus.emitCandle({ symbol, timeframe: tf, candle: { ...existing }, closed: false });
+      } else {
+        // Close previous candle and open new bar
+        eventBus.emitCandle({ symbol, timeframe: tf, candle: { ...existing }, closed: true });
+        void this.persistCandles(meta.id, tf, [existing], provider);
+        const nextBar: CandleDto = {
+          time: bucket,
+          open: existing.close,
+          high: Math.max(existing.close, rounded),
+          low: Math.min(existing.close, rounded),
+          close: rounded,
+          volume: Math.max(1, volume),
+          dataSource: provider,
+        };
+        this.formingCandles.set(key, nextBar);
+        this.latestWindowCache.delete(`${symbol}|${tf}`);
+        eventBus.emitCandle({ symbol, timeframe: tf, candle: { ...nextBar }, closed: false });
+      }
+    }
+  }
+
+  /**
+   * Serves candles from PostgreSQL + in-memory cache with strict server-side plan limit enforcement,
+   * `before` cursor pagination, and automatic live provider fetch / backfill.
+   */
+  async getCandles(params: {
+    symbol: string;
+    timeframe: Timeframe;
+    limit: number;
+    before?: number;
+    from?: number;
+    to?: number;
+    maxHistoryBars: number;
+  }): Promise<{
+    candles: CandleDto[];
+    cacheHit: boolean;
+    backfillStatus: 'NONE' | 'PENDING' | 'PARTIAL';
+    historyLimitReached: boolean;
+    dataSource: string;
+    stale: boolean;
+    quoteAgeSeconds: number | null;
+  }> {
+    const meta = this.symbolsByName.get(params.symbol.toUpperCase());
+    if (!meta) {
+      return {
+        candles: [],
+        cacheHit: false,
+        backfillStatus: 'NONE',
+        historyLimitReached: false,
+        dataSource: 'unavailable',
+        stale: true,
+        quoteAgeSeconds: null,
+      };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const liveQuote = this.quotes.get(meta.symbol);
+    const quoteAgeSeconds = liveQuote ? Math.max(0, nowSec - liveQuote.lastTickAtSec) : null;
+    const isStale = this.closedMarkets.has(meta.symbol) || (quoteAgeSeconds !== null && quoteAgeSeconds > 120);
+
+    const limit = Math.max(1, Math.min(params.limit, 1000, params.maxHistoryBars));
+    const isLatestWindow = params.before === undefined && params.from === undefined && params.to === undefined;
+    const cacheKey = `${meta.symbol}|${params.timeframe}`;
+
+    if (isLatestWindow && limit <= 500) {
+      const cached = this.latestWindowCache.get(cacheKey);
+      if (cached && cached.candles.length > 0) {
+        const sliced = cached.candles.slice(-limit);
+        return {
+          candles: sliced,
+          cacheHit: true,
+          backfillStatus: 'NONE',
+          historyLimitReached: false,
+          dataSource: cached.dataSource,
+          stale: isStale,
+          quoteAgeSeconds,
+        };
+      }
+    }
+
+    // Enforce server-side maxHistoryBars boundary (e.g. 5,000 bars for FREE plan) even on raw URLs
+    const tfSec = TIMEFRAME_SECONDS[params.timeframe];
+    const newestRes = await query<{ open_time: Date }>(
+      `SELECT open_time FROM candles WHERE symbol_id = $1 AND timeframe = $2 ORDER BY open_time DESC LIMIT 1`,
+      [meta.id, params.timeframe]
+    );
+    const newestTimeSec = newestRes.rows[0]
+      ? Math.floor(new Date(newestRes.rows[0].open_time).getTime() / 1000)
+      : nowSec;
+    const earliestAllowedSec = newestTimeSec - params.maxHistoryBars * tfSec;
+
+    if (
+      (params.before !== undefined && params.before <= earliestAllowedSec) ||
+      (params.to !== undefined && params.to < earliestAllowedSec)
+    ) {
+      return {
+        candles: [],
+        cacheHit: false,
+        backfillStatus: 'NONE',
+        historyLimitReached: true,
+        dataSource: 'cached',
+        stale: isStale,
+        quoteAgeSeconds,
+      };
+    }
+
+    // Query PostgreSQL
+    let rows = await this.queryStoredCandles(meta.id, params.timeframe, limit, {
+      before: params.before,
+      from: params.from ? Math.max(params.from, earliestAllowedSec) : earliestAllowedSec,
+      to: params.to,
+    });
+
+    // If empty on initial load or scroll-left, fetch from live provider (Binance / Biquote / Twelve Data) or generate clean series
+    let dataSource = rows[0]?.dataSource ?? 'cached';
+    if (rows.length === 0) {
+      const fetched = await this.fetchExternalCandles(meta, params.timeframe, limit, params.before);
+      if (fetched.length > 0) {
+        await this.persistCandles(meta.id, params.timeframe, fetched, fetched[0].dataSource || 'live');
+        rows = fetched.filter((c) => c.time >= earliestAllowedSec);
+        dataSource = fetched[0].dataSource || 'live';
+      }
+    }
+
+    // Seed forming candle for live WS updates
+    if (isLatestWindow && rows.length > 0) {
+      const last = rows[rows.length - 1];
+      this.formingCandles.set(cacheKey, { ...last });
+      this.latestWindowCache.set(cacheKey, { candles: rows, dataSource });
+      // Trigger low-priority background backfill for Binance crypto up to 5000 bars
+      if (KESTREL_TO_BINANCE[meta.symbol] && rows.length < 1500) {
+        void this.backfillBinanceInBackground(meta, params.timeframe);
+      }
+    }
+
+    return {
+      candles: rows,
+      cacheHit: false,
+      backfillStatus: 'NONE',
+      historyLimitReached: params.before !== undefined && rows.length === 0,
+      dataSource,
+      stale: isStale,
+      quoteAgeSeconds,
+    };
+  }
+
+  private async queryStoredCandles(
+    symbolId: number,
+    timeframe: Timeframe,
+    limit: number,
+    bounds: { before?: number; from?: number; to?: number }
+  ): Promise<CandleDto[]> {
+    const conds = ['symbol_id = $1', 'timeframe = $2'];
+    const args: unknown[] = [symbolId, timeframe];
+    let idx = 3;
+
+    if (bounds.before !== undefined) {
+      conds.push(`open_time < to_timestamp($${idx++})`);
+      args.push(bounds.before);
+    }
+    if (bounds.from !== undefined) {
+      conds.push(`open_time >= to_timestamp($${idx++})`);
+      args.push(bounds.from);
+    }
+    if (bounds.to !== undefined) {
+      conds.push(`open_time <= to_timestamp($${idx++})`);
+      args.push(bounds.to);
+    }
+    args.push(limit);
+
+    const res = await query<{
+      open_time: Date;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      data_source: string;
+    }>(
+      `SELECT open_time, open, high, low, close, volume, data_source
+       FROM candles
+       WHERE ${conds.join(' AND ')}
+       ORDER BY open_time DESC
+       LIMIT $${idx}`,
+      args
+    );
+
+    return res.rows.reverse().map((r) => ({
+      time: Math.floor(new Date(r.open_time).getTime() / 1000),
+      open: Number(r.open),
+      high: Number(r.high),
+      low: Number(r.low),
+      close: Number(r.close),
+      volume: Number(r.volume),
+      dataSource: r.data_source,
+    }));
+  }
+
+  private async fetchExternalCandles(
+    meta: SymbolMeta,
+    timeframe: Timeframe,
+    limit: number,
+    beforeSec?: number
+  ): Promise<CandleDto[]> {
+    // 1. Live Binance REST klines for Crypto (free, no API key needed!)
+    const binanceSym = KESTREL_TO_BINANCE[meta.symbol];
+    if (binanceSym && config.marketData.mode !== 'simulated' && config.marketData.binanceEnabled) {
+      try {
+        const qs = new URLSearchParams({
+          symbol: binanceSym,
+          interval: BINANCE_INTERVAL[timeframe],
+          limit: String(Math.min(1000, Math.max(50, limit))),
+        });
+        if (beforeSec !== undefined) {
+          qs.set('endTime', String(beforeSec * 1000 - 1));
+        }
+        const resp = await fetch(`https://data-api.binance.vision/api/v3/klines?${qs.toString()}`, {
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (resp.ok) {
+          const raw = (await resp.json()) as unknown[][];
+          if (Array.isArray(raw) && raw.length > 0) {
+            return raw.map((k) => ({
+              time: Math.floor(Number(k[0]) / 1000),
+              open: roundToDecimals(Number(k[1]), meta.decimals),
+              high: roundToDecimals(Number(k[2]), meta.decimals),
+              low: roundToDecimals(Number(k[3]), meta.decimals),
+              close: roundToDecimals(Number(k[4]), meta.decimals),
+              volume: Number(k[5]) || 0,
+              dataSource: 'binance',
+            }));
+          }
+        }
+      } catch {
+        // fall through to fallback
+      }
+    }
+
+    // 1b. Live keyless Biquote OHLC for Forex, Gold/Silver, Commodities & Indices
+    if (beforeSec === undefined && biquoteClient.isConfigured() && supportsBiquoteSymbol(meta.symbol)) {
+      const bqBars = await biquoteClient.fetchOhlcCandles(
+        meta.symbol,
+        timeframe,
+        Math.min(1000, Math.max(100, limit)),
+        meta.decimals
+      );
+      if (bqBars.length > 0) {
+        return bqBars;
+      }
+    }
+
+    // 2. Live Twelve Data REST OHLC if API key is configured
+    if (config.marketData.twelveDataApiKey && config.marketData.mode !== 'simulated') {
+      try {
+        const qs = new URLSearchParams({
+          symbol: meta.symbol,
+          interval: TWELVEDATA_INTERVAL[timeframe],
+          outputsize: String(Math.min(500, Math.max(50, limit))),
+          apikey: config.marketData.twelveDataApiKey,
+        });
+        if (beforeSec !== undefined) {
+          qs.set('end_date', new Date(beforeSec * 1000).toISOString().replace('T', ' ').slice(0, 19));
+        }
+        const resp = await fetch(`https://api.twelvedata.com/time_series?${qs.toString()}`, {
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (resp.ok) {
+          const body = (await resp.json()) as {
+            values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }>;
+          };
+          if (Array.isArray(body.values) && body.values.length > 0) {
+            return body.values.reverse().map((v) => ({
+              time: Math.floor(new Date(v.datetime.replace(' ', 'T') + 'Z').getTime() / 1000),
+              open: roundToDecimals(Number(v.open), meta.decimals),
+              high: roundToDecimals(Number(v.high), meta.decimals),
+              low: roundToDecimals(Number(v.low), meta.decimals),
+              close: roundToDecimals(Number(v.close), meta.decimals),
+              volume: Number(v.volume) || 0,
+              dataSource: 'twelvedata',
+            }));
+          }
+        }
+      } catch {
+        // fall through to realistic fallback
+      }
+    }
+
+    // 3. Clean realistic non-flat fallback candles anchored to live quote
+    const anchorPrice = this.quotes.get(meta.symbol)?.price ?? DEFAULT_PRICES[meta.symbol] ?? 100;
+    const endSec =
+      beforeSec !== undefined
+        ? beforeSec - TIMEFRAME_SECONDS[timeframe]
+        : Math.floor(Date.now() / 1000);
+    return generateRealisticCandles(meta.symbol, timeframe, meta.decimals, Math.min(500, limit), endSec, anchorPrice);
+  }
+
+  private async backfillBinanceInBackground(meta: SymbolMeta, timeframe: Timeframe): Promise<void> {
+    const key = `${meta.symbol}|${timeframe}`;
+    if (this.backfillInFlight.has(key)) return;
+    this.backfillInFlight.add(key);
+    try {
+      const oldestRes = await query<{ open_time: Date }>(
+        `SELECT open_time FROM candles WHERE symbol_id = $1 AND timeframe = $2 ORDER BY open_time ASC LIMIT 1`,
+        [meta.id, timeframe]
+      );
+      let cursorBefore = oldestRes.rows[0]
+        ? Math.floor(new Date(oldestRes.rows[0].open_time).getTime() / 1000)
+        : Math.floor(Date.now() / 1000);
+
+      for (let page = 0; page < 4; page++) {
+        const batch = await this.fetchExternalCandles(meta, timeframe, 1000, cursorBefore);
+        if (batch.length === 0) break;
+        await this.persistCandles(meta.id, timeframe, batch, 'binance');
+        cursorBefore = batch[0].time;
+        eventBus.emitCandlesRefreshed({
+          symbol: meta.symbol,
+          timeframe,
+          count: batch.length,
+          dataSource: 'binance',
+        });
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    } catch {
+      // non-fatal background backfill error
+    } finally {
+      this.backfillInFlight.delete(key);
+    }
+  }
+
+  private async persistCandles(
+    symbolId: number,
+    timeframe: Timeframe,
+    candles: CandleDto[],
+    dataSource: string
+  ): Promise<void> {
+    if (candles.length === 0) return;
+    // Batch upsert 250 rows at a time to keep memory tiny
+    for (let i = 0; i < candles.length; i += 250) {
+      const chunk = candles.slice(i, i + 250);
+      const values: string[] = [];
+      const args: unknown[] = [];
+      let p = 1;
+      for (const c of chunk) {
+        values.push(`($${p++}, $${p++}, to_timestamp($${p++}), $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`);
+        args.push(symbolId, timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.dataSource || dataSource);
+      }
+      await query(
+        `INSERT INTO candles (symbol_id, timeframe, open_time, open, high, low, close, volume, data_source)
+         VALUES ${values.join(', ')}
+         ON CONFLICT (symbol_id, timeframe, open_time) DO UPDATE SET
+           open = EXCLUDED.open,
+           high = GREATEST(candles.high, EXCLUDED.high),
+           low = LEAST(candles.low, EXCLUDED.low),
+           close = EXCLUDED.close,
+           volume = GREATEST(candles.volume, EXCLUDED.volume),
+           data_source = EXCLUDED.data_source`,
+        args
+      ).catch(() => {});
+    }
+  }
+}
+
+export const marketDataEngine = new MarketDataEngine();
