@@ -59,6 +59,11 @@ export interface RegistrationPendingResponse {
   message: string;
   expiresInSeconds: number;
   resendCooldownSeconds: number;
+  accessToken?: string;
+  refreshToken?: string;
+  tokenType?: string;
+  expiresIn?: number;
+  user?: AuthUserDto;
 }
 
 export interface SendOtpResponse {
@@ -623,18 +628,22 @@ export const kestrelApi = {
     return data;
   },
 
-  register(payload: {
+  async register(payload: {
     email: string;
     password: string;
     confirmPassword: string;
     fullName: string;
     roleTitle?: string;
   }): Promise<RegistrationPendingResponse> {
-    return apiRequest<RegistrationPendingResponse>('/auth/register', {
+    const data = await apiRequest<RegistrationPendingResponse>('/auth/register', {
       method: 'POST',
       skipAuth: true,
       body: JSON.stringify(payload),
     });
+    if (data.accessToken && data.refreshToken) {
+      storeAuthTokens(data.accessToken, data.refreshToken, data.expiresIn);
+    }
+    return data;
   },
 
   async verifyRegistrationEmail(payload: {

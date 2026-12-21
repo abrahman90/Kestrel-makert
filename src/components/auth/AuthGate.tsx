@@ -374,6 +374,16 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           fullName: fullName.trim(),
           roleTitle: roleTitle.trim() || undefined,
         });
+        if (res.accessToken && res.refreshToken && res.user) {
+          onAuthenticated({
+            accessToken: res.accessToken,
+            refreshToken: res.refreshToken,
+            tokenType: res.tokenType || 'Bearer',
+            expiresIn: res.expiresIn ?? 900,
+            user: res.user,
+          });
+          return;
+        }
         setEmail(res.email);
         setVerificationFlow('register');
         setVerificationCode('');
