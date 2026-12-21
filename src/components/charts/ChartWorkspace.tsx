@@ -120,6 +120,7 @@ import {
 } from './LayoutModals';
 import { TimeframeSelector } from './TimeframeSelector';
 import { ReplayControls } from './ReplayControls';
+import { ProfileWorkspaceMenu } from './ProfileWorkspaceMenu';
 import { ChartSettingsModal } from './settings/ChartSettingsModal';
 import { PineScriptSettingsModal } from './PineScriptSettingsModal';
 import { getDefaultVisualSettings } from './settings/settingsTemplates';
@@ -517,19 +518,7 @@ export function ChartWorkspace({
     [pineScripts, pineSettingsScriptId]
   );
 
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const accountMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [accountMenuOpen]);
+  const [showDrawingsPanel, setShowDrawingsPanel] = useState(true);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const exportImageRef = useRef<(() => string | null) | null>(null);
@@ -3385,141 +3374,28 @@ export function ChartWorkspace({
       {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR */}
       <div className="h-[46px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
-          {/* TradingView-Style Top-Left User Avatar & Account Menu */}
-          <div className="relative shrink-0" ref={accountMenuRef}>
-            <button
-              type="button"
-              onClick={() => setAccountMenuOpen((o) => !o)}
-              aria-label="Account and workspace menu"
-              className="relative h-8 w-8 rounded-full flex items-center justify-center hover:ring-2 hover:ring-[#2962FF]/60 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
-            >
-              <UserAvatar
-                userId={authUser?.id}
-                fullName={settings.fullName || authUser?.fullName}
-                email={settings.email || authUser?.email}
-                avatarUrl={authUser?.avatarUrl}
-                avatarVersion={authUser?.avatarVersion}
-                size="xs"
-              />
-              {unreadNotifications > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#F23645] text-white text-[8.5px] font-mono font-bold flex items-center justify-center leading-none">
-                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
-                </span>
-              )}
-            </button>
-
-            {accountMenuOpen && (
-              <div className="fixed left-2 top-12 w-64 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg shadow-2xl z-[60] overflow-hidden">
-                <div className="px-3.5 py-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5 bg-[var(--bg-canvas)]/50">
-                  <UserAvatar
-                    userId={authUser?.id}
-                    fullName={settings.fullName || authUser?.fullName}
-                    email={settings.email || authUser?.email}
-                    avatarUrl={authUser?.avatarUrl}
-                    avatarVersion={authUser?.avatarVersion}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                      {settings.fullName || authUser?.fullName}
-                    </p>
-                    <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                      {settings.email || authUser?.email}
-                    </p>
-                  </div>
-                </div>
-                <div className="p-1.5 space-y-0.5">
-                  {settings.notifySound && audioUnlockState === 'locked' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void unlockAlertAudio();
-                        setAccountMenuOpen(false);
-                      }}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-[#F0B90B] hover:bg-[#F0B90B]/15 rounded cursor-pointer"
-                    >
-                      <VolumeX className="w-3.5 h-3.5" />
-                      <span>Enable alert sound</span>
-                    </button>
-                  )}
-                  {isAdminUser(authUser) && onOpenAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        onOpenAdmin();
-                      }}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-[#D8B4FE] hover:bg-[#AB47BC]/15 rounded cursor-pointer"
-                    >
-                      <Shield className="w-3.5 h-3.5 text-[#AB47BC]" />
-                      <span>Admin Portal</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setActiveScreen('overview');
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
-                  >
-                    <TrendingUp className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                    <span>Overview Dashboard</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setActiveScreen('portfolio');
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
-                  >
-                    <TrendingUp className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                    <span>Portfolio Analytics</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setActiveScreen('settings');
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
-                  >
-                    <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                    <span>Account & Alert Settings</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleTheme();
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      {theme === 'dark' ? (
-                        <Sun className="w-3.5 h-3.5 text-[#F0B90B]" />
-                      ) : (
-                        <Moon className="w-3.5 h-3.5 text-[#2962FF]" />
-                      )}
-                      <span>{theme === 'dark' ? 'Light Theme' : 'Dark Theme'}</span>
-                    </span>
-                  </button>
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      logout();
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[#F23645] hover:bg-[#F23645]/10 rounded cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign out</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          {/* TradingView-Style Top-Left User Avatar & Workspace Menu */}
+          <ProfileWorkspaceMenu
+            authUser={authUser}
+            settings={settings}
+            theme={theme}
+            unreadNotifications={unreadNotifications}
+            audioUnlockState={audioUnlockState}
+            showDrawingsPanel={showDrawingsPanel}
+            onToggleDrawingsPanel={() => setShowDrawingsPanel((v) => !v)}
+            onToggleTheme={toggleTheme}
+            onToggleFullscreen={handleToggleFullscreen}
+            onOpenQuickSearch={() => setIsSearchModalOpen(true)}
+            onOpenChartSettings={() => setSettingsModalOpen(true)}
+            onNavigateScreen={setActiveScreen}
+            onOpenAdmin={onOpenAdmin}
+            onUpdateLanguage={(language) => updateSettings({ language })}
+            onUnlockAlertAudio={() => {
+              void unlockAlertAudio();
+            }}
+            onLogout={logout}
+            onNotify={(title, description) => pushToast({ title, description, variant: 'info' })}
+          />
 
           <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
 
@@ -3823,7 +3699,8 @@ export function ChartWorkspace({
       {/* MAIN WORKSPACE BODY */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* TRADINGVIEW-STYLE VERTICAL DRAWING TOOLBAR RAIL */}
-        <DrawingToolbar
+        {showDrawingsPanel && (
+          <DrawingToolbar
           activeTool={activeTool}
           onSelectTool={handleSelectTool}
           cursorMode={cursorMode}
@@ -3870,6 +3747,7 @@ export function ChartWorkspace({
           }}
           drawingCount={activeDrawings.length}
         />
+        )}
 
         {/* CENTER CHART + FLOATING CONTEXTUAL & NAVIGATION CONTROLS + BOTTOM STRIP */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
