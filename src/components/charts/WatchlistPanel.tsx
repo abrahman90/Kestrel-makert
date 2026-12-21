@@ -55,6 +55,20 @@ const COLUMN_OPTIONS: { key: keyof WatchlistColumnsConfig; label: string }[] = [
   { key: 'extendedHours', label: 'Extended Hours' },
 ];
 
+function renderTradingViewPrice(price: number, decimals: number, category: string) {
+  const formatted = formatPrice(price, decimals);
+  // Forex fractional pipet superscript (e.g. 206.48⁸ or 1.0694⁸) matching TradingView
+  if (category === 'Forex' && (decimals === 3 || decimals === 5) && formatted.length > 2) {
+    return (
+      <>
+        <span>{formatted.slice(0, -1)}</span>
+        <span className="text-[10px] align-baseline opacity-85 font-normal">{formatted.slice(-1)}</span>
+      </>
+    );
+  }
+  return formatted;
+}
+
 export function WatchlistPanel({
   watchlists,
   activeWatchlist,
@@ -242,9 +256,9 @@ export function WatchlistPanel({
           setDropTargetSectionId(null);
         }}
         onClick={() => onSelectSymbol(item.symbol)}
-        className={`group/wlrow relative px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+        className={`group/wlrow relative mx-1 px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
           selected
-            ? 'bg-[#2962FF]/10 ring-1 ring-inset ring-[var(--border-strong)]'
+            ? 'bg-[#2962FF]/12 dark:bg-white/[0.06] ring-1 ring-inset ring-[#2962FF]/50 dark:ring-white/30'
             : 'hover:bg-[var(--bg-panel)]/80'
         }`}
       >
@@ -269,8 +283,8 @@ export function WatchlistPanel({
         {prefs.tableView ? (
           <div className="flex items-center gap-2 shrink-0 font-sans tabular-nums text-[12.5px]">
             {prefs.columns.last && (
-              <span className="w-[62px] text-right text-[var(--text-primary)] font-medium">
-                {formatPrice(item.price, item.decimals)}
+              <span className="w-[62px] text-right text-[var(--text-primary)] font-mono font-medium">
+                {renderTradingViewPrice(item.price, item.decimals, item.category)}
               </span>
             )}
             {prefs.columns.change && (
@@ -307,8 +321,8 @@ export function WatchlistPanel({
         ) : (
           <div className="text-right shrink-0 space-y-0.5">
             {prefs.columns.last && (
-              <div className="text-[13px] font-sans tabular-nums font-medium text-[var(--text-primary)]">
-                {formatPrice(item.price, item.decimals)}
+              <div className="text-[13px] font-mono tabular-nums font-medium text-[var(--text-primary)]">
+                {renderTradingViewPrice(item.price, item.decimals, item.category)}
               </div>
             )}
             <div className="flex items-center justify-end gap-1.5 text-[11.5px] font-sans tabular-nums">

@@ -3383,7 +3383,7 @@ export function ChartWorkspace({
       } overflow-hidden`}
     >
       {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR */}
-      <div className="h-11 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1.5 z-30">
+      <div className="h-[46px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {/* TradingView-Style Top-Left User Avatar & Account Menu */}
           <div className="relative shrink-0" ref={accountMenuRef}>
@@ -3753,6 +3753,14 @@ export function ChartWorkspace({
             className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
             {rightPanelOpen ? <PanelRightClose className="w-[17px] h-[17px]" /> : <PanelRightOpen className="w-[17px] h-[17px]" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveScreen('portfolio')}
+            className="ml-0.5 h-8 px-3.5 rounded-full bg-[#2962FF] hover:bg-[#1E53E5] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]/70"
+          >
+            Trade
           </button>
         </div>
       </div>
@@ -4332,27 +4340,52 @@ export function ChartWorkspace({
                 <div className="flex-1 min-h-0 overflow-y-auto tv-scroll">
                   {/* Instrument Details & Market Statistics */}
                   <div className="p-3.5 border-b border-[var(--border-subtle)] space-y-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={32} />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[15px] font-semibold text-[var(--text-primary)] leading-tight truncate">
-                          {instrument.symbol}
-                        </div>
-                        <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
-                          {instrument.name} · {getInstrumentServerName(instrument)}
-                        </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                          {instrument.category}
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={32} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[15px] font-semibold text-[var(--text-primary)] leading-tight truncate">
+                            {instrument.symbol}
+                          </div>
+                          <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                            {instrument.name} · {getInstrumentServerName(instrument)}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            {instrument.category}
+                          </div>
                         </div>
                       </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 mt-0.5 ${
+                          instrument.status === 'Closed' ? 'text-[var(--text-muted)]' : 'text-[#089981]'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            instrument.status === 'Closed' ? 'bg-[var(--text-muted)]' : 'bg-[#089981]'
+                          }`}
+                        />
+                        <span>
+                          {instrument.status === 'Closed'
+                            ? 'Market closed'
+                            : instrument.status === '24/7'
+                              ? 'Market open 24/7'
+                              : 'Market open'}
+                        </span>
+                      </span>
                     </div>
 
-                    <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5">
+                    <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
                       <span
                         ref={sidebarPriceRef}
-                        className="text-[24px] leading-none font-semibold tabular-nums tracking-tight text-[var(--text-primary)]"
+                        className="text-[24px] leading-none font-mono font-semibold tabular-nums tracking-tight text-[var(--text-primary)]"
                       />
-                      <span className="text-[13px] font-medium tabular-nums">
+                      {instrument.symbol.includes('/') && (
+                        <span className="text-[11px] font-mono uppercase text-[var(--text-muted)]">
+                          {instrument.symbol.split('/')[1]}
+                        </span>
+                      )}
+                      <span className="text-[13px] font-mono font-medium tabular-nums">
                         <PriceChangeText
                           value={instrument.change}
                           percent={instrument.changePercent}
