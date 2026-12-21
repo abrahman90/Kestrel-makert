@@ -204,6 +204,7 @@ class MarketDataEngine {
   private binanceReconnectTimer: NodeJS.Timeout | null = null;
   private biquoteTimer: NodeJS.Timeout | null = null;
   private biquotePollBusy = false;
+  private lastServerlessRefreshMs = 0;
   private simTimer: NodeJS.Timeout | null = null;
   private closedMarkets = new Set<string>();
   private started = false;
@@ -350,6 +351,71 @@ class MarketDataEngine {
 
   clearCaches(): void {
     this.latestWindowCache.clear();
+  }
+
+  /**
+   * On-demand live quote refresh for stateless serverless hosts (e.g. Vercel)
+   * where background polling timers do not run between requests.
+   */
+  async refreshQuotesIfStale(maxAgeMs = 15_000): Promise<void> {
+    const now = Date.now();
+    if (now - this.lastServerlessRefreshMs < maxAgeMs) return;
+    this.lastServerlessRefreshMs = now;
+
+    const tasks: Promise<void>[] = [];
+
+    if (biquoteClient.isConfigured()) {
+      tasks.push(
+        (async () => {
+          const bqSymbols = [...this.symbolsByName.keys()].filter((s) => supportsBiquoteSymbol(s));
+          if (bqSymbols.length === 0) return;
+          const ticks = await biquoteClient.fetchLatestTicks(bqSymbols);
+          const nowSec = Math.floor(Date.now() / 1000);
+          for (const t of ticks) {
+            const meta = this.symbolsByName.get(t.canonicalSymbol);
+            if (!meta) continue;
+            if (t.marketState === 'closed') {
+              this.closedMarkets.add(meta.symbol);
+              continue;
+            }
+            this.closedMarkets.delete(meta.symbol);
+            const price = effectiveBiquotePrice(t, meta.category === 'Forex');
+            if (Number.isFinite(price) && price > 0) {
+              this.ingestTick(meta.symbol, price, 1, t.timestampSec || nowSec, 'biquote', t.bid, t.ask);
+            }
+          }
+        })().catch(() => {})
+      );
+    }
+
+    if (config.marketData.mode !== 'simulated' && config.marketData.binanceEnabled) {
+      tasks.push(
+        (async () => {
+          const symbolsParam = encodeURIComponent(JSON.stringify(Object.keys(BINANCE_TO_KESTREL)));
+          const resp = await fetch(
+            `https://data-api.binance.vision/api/v3/ticker/price?symbols=${symbolsParam}`,
+            { signal: AbortSignal.timeout(3_000) }
+          );
+          if (!resp.ok) return;
+          const items = (await resp.json()) as Array<{ symbol?: string; price?: string }>;
+          const nowSec = Math.floor(Date.now() / 1000);
+          for (const item of items) {
+            const kSym = item.symbol ? BINANCE_TO_KESTREL[item.symbol.toUpperCase()] : undefined;
+            const p = Number(item.price);
+            if (kSym && Number.isFinite(p) && p > 0) {
+              this.ingestTick(kSym, p, 1, nowSec, 'binance');
+            }
+          }
+        })().catch(() => {})
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((resolve) => setTimeout(resolve, 3_000)),
+      ]);
+    }
   }
 
   getMarketStatus() {
