@@ -14,6 +14,10 @@ marketRouter.get(
   '/symbols',
   requireAuth,
   asyncHandler(async (req, res) => {
+    if (process.env.VERCEL === '1') {
+      await marketDataEngine.refreshQuotesIfStale(2_500);
+    }
+    res.setHeader('Cache-Control', 'no-store');
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     res.json(marketDataEngine.listInstruments(category, q));
@@ -29,6 +33,10 @@ marketRouter.get(
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    if (symbols.length > 0) {
+      await marketDataEngine.refreshQuotesForSymbols(symbols, 650);
+    }
+    res.setHeader('Cache-Control', 'no-store');
     res.json(marketDataEngine.getQuotes(symbols));
   })
 );
@@ -63,6 +71,10 @@ marketRouter.get(
     const from = req.query.from !== undefined ? Number(req.query.from) : undefined;
     const to = req.query.to !== undefined ? Number(req.query.to) : undefined;
     const maxHistoryBars = maxHistoryBarsForPlan(req.user?.planTier);
+    const isLatestWindow = before === undefined && from === undefined && to === undefined;
+    if (isLatestWindow) {
+      await marketDataEngine.refreshQuotesForSymbols([symbol], 650);
+    }
 
     const result = await marketDataEngine.getCandles({
       symbol,
@@ -74,6 +86,7 @@ marketRouter.get(
       maxHistoryBars,
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Timing-Allow-Origin', '*');
     res.setHeader('X-Kestrel-Data-Stale', String(result.stale));
     res.setHeader('X-Kestrel-Cache', result.cacheHit ? 'HIT' : 'MISS');

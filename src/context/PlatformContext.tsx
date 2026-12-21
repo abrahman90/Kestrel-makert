@@ -59,6 +59,7 @@ export interface LiveTickEvent {
   price: number;
   bid?: number;
   ask?: number;
+  volume?: number;
   time: number;
   receivedTime?: number;
   provider?: string;
@@ -1375,53 +1376,261 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authUser, activeScreen, wsConnected]);
 
-  // Real-time REST live-tick fallback when WebSocket is unavailable (e.g. serverless hosts like Vercel):
-  // Polls live quotes every 3s while the tab is visible and feeds updates directly into chart tick listeners
-  // so forming candles, axis price, legend, and watchlist stay live without extra React commits.
+  // Real-time live-feed fallback when backend WebSocket is unavailable (e.g. Vercel Serverless):
+  // 1) Direct browser Binance public WS for Crypto (sub-100ms live trades + exact 24h % change)
+  // 2) 1s targeted /quotes poll for the active chart symbol (tickType='TRADE' so forming candles update live!)
+  // 3) 4s /symbols refresh for all watchlist instruments
   useEffect(() => {
     if (!authUser || wsConnected) return;
     let disposed = false;
-    let inFlight = false;
+    let activePollInFlight = false;
+    let allPollInFlight = false;
+    let binanceWs: WebSocket | null = null;
+    let binanceReconnectTimer: number | null = null;
+    const directBinanceLastMs = new Map<string, number>();
 
-    const pollLiveTicks = () => {
-      if (disposed || inFlight || (typeof document !== 'undefined' && document.hidden)) return;
-      inFlight = true;
+    const BINANCE_PAIR_MAP: Record<string, string> = {
+      BTCUSDT: 'BTC/USD',
+      ETHUSDT: 'ETH/USD',
+      SOLUSDT: 'SOL/USD',
+      XRPUSDT: 'XRP/USD',
+      AVAXUSDT: 'AVAX/USD',
+    };
+
+    const emitLiveTick = (inst: Instrument, nowSec: number) => {
+      if (typeof inst.price !== 'number' || !Number.isFinite(inst.price) || inst.price <= 0) return;
+      if (inst.status === 'Closed') return;
+      const listeners = tickListenersRef.current.get(inst.symbol);
+      if (listeners && listeners.size > 0) {
+        const tickEvent: LiveTickEvent = {
+          symbol: inst.symbol,
+          price: inst.category === 'Forex' && inst.bid > 0 ? inst.bid : inst.price,
+          bid: inst.bid,
+          ask: inst.ask,
+          time: nowSec,
+          receivedTime: nowSec,
+          provider: inst.providerName || inst.dataSource || 'live',
+          // Must be TRADE so ChartLiveSeriesStore updates forming candle OHLC in real time
+          tickType: 'TRADE',
+        };
+        listeners.forEach((cb) => cb(tickEvent));
+      }
+    };
+
+    const connectDirectBinanceWs = () => {
+      if (disposed || typeof WebSocket === 'undefined') return;
+      const streams = Object.keys(BINANCE_PAIR_MAP)
+        .flatMap((s) => {
+          const lower = s.toLowerCase();
+          return [`${lower}@aggTrade`, `${lower}@miniTicker`];
+        })
+        .join('/');
+      try {
+        const ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${streams}`);
+        binanceWs = ws;
+        ws.onmessage = (evt) => {
+          if (disposed) return;
+          try {
+            const parsed = JSON.parse(String(evt.data)) as {
+              stream?: string;
+              data?: {
+                e?: string;
+                s?: string;
+                p?: string;
+                q?: string;
+                T?: number;
+                c?: string;
+                o?: string;
+                h?: string;
+                l?: string;
+                v?: string;
+                E?: number;
+              };
+            };
+            const d = parsed.data;
+            if (!d?.s) return;
+            const kSym = BINANCE_PAIR_MAP[d.s.toUpperCase()];
+            if (!kSym) return;
+            const nowMs = Date.now();
+            const nowSec = Math.floor(nowMs / 1000);
+
+            if (d.e === 'aggTrade' && d.p) {
+              const price = Number(d.p);
+              if (!Number.isFinite(price) || price <= 0) return;
+              const vol = Number(d.q) || 1;
+              const tradeSec = d.T ? Math.floor(d.T / 1000) : nowSec;
+              directBinanceLastMs.set(kSym, nowMs);
+
+              const listeners = tickListenersRef.current.get(kSym);
+              if (listeners && listeners.size > 0) {
+                const tickEvent: LiveTickEvent = {
+                  symbol: kSym,
+                  price,
+                  bid: price,
+                  ask: price,
+                  volume: vol,
+                  time: tradeSec,
+                  receivedTime: nowSec,
+                  provider: 'binance',
+                  tickType: 'TRADE',
+                };
+                listeners.forEach((cb) => cb(tickEvent));
+              }
+              tickBatcherRef.current?.enqueue({
+                symbol: kSym,
+                price,
+                bid: price,
+                ask: price,
+                time: tradeSec,
+                provider: 'binance',
+              });
+            } else if (d.e === '24hrMiniTicker' && d.c && d.o) {
+              const close = Number(d.c);
+              const open24h = Number(d.o);
+              const high24h = Number(d.h);
+              const low24h = Number(d.l);
+              if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(open24h) || open24h <= 0) return;
+              directBinanceLastMs.set(kSym, nowMs);
+              const change = close - open24h;
+              const changePercent = Number(((change / open24h) * 100).toFixed(2));
+              setInstruments((prev) =>
+                prev.map((item) =>
+                  item.symbol !== kSym
+                    ? item
+                    : {
+                        ...item,
+                        price: close,
+                        prevClose: open24h,
+                        change,
+                        changePercent,
+                        high24h: Number.isFinite(high24h) && high24h > 0 ? high24h : item.high24h,
+                        low24h: Number.isFinite(low24h) && low24h > 0 ? low24h : item.low24h,
+                        dataSource: 'binance',
+                        dataStatus: 'LIVE',
+                        providerName: 'binance',
+                        lastUpdatedAt: new Date(nowMs).toISOString(),
+                        quoteAgeSeconds: 0,
+                      }
+                )
+              );
+            }
+          } catch {
+            // ignore malformed stream frame
+          }
+        };
+        ws.onclose = () => {
+          if (disposed) return;
+          binanceReconnectTimer = window.setTimeout(connectDirectBinanceWs, 4_000);
+        };
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        // non-fatal if browser blocks external WS; REST 1s poll still covers it
+      }
+    };
+
+    connectDirectBinanceWs();
+
+    const pollActiveQuote = () => {
+      if (disposed || activePollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      const activeSym = selectedSymbolRef.current;
+      if (!activeSym) return;
+      // Skip redundant REST poll for crypto when direct Binance WS is actively streaming (<3s old)
+      const lastDirect = directBinanceLastMs.get(activeSym) ?? 0;
+      if (Date.now() - lastDirect < 3_000) return;
+
+      activePollInFlight = true;
+      kestrelApi
+        .getQuotes([activeSym])
+        .then((quotes) => {
+          if (disposed || quotes.length === 0) return;
+          const nowSec = Math.floor(Date.now() / 1000);
+          const fresh = quotes[0];
+          emitLiveTick(fresh, nowSec);
+          setInstruments((prev) => {
+            if (prev.length === 0) return prev;
+            const idx = prev.findIndex((i) => i.symbol === fresh.symbol);
+            if (idx < 0) return prev;
+            const cur = prev[idx];
+            if (
+              cur.price === fresh.price &&
+              cur.bid === fresh.bid &&
+              cur.ask === fresh.ask &&
+              cur.prevClose === fresh.prevClose &&
+              cur.changePercent === fresh.changePercent
+            ) {
+              return prev;
+            }
+            const next = prev.slice();
+            next[idx] = { ...cur, ...fresh };
+            return next;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          activePollInFlight = false;
+        });
+    };
+
+    const pollAllWatchlist = () => {
+      if (disposed || allPollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      allPollInFlight = true;
       kestrelApi
         .listSymbols()
         .then((list) => {
           if (disposed || list.length === 0) return;
-          const nowSec = Math.floor(Date.now() / 1000);
+          const nowMs = Date.now();
+          const nowSec = Math.floor(nowMs / 1000);
           for (const inst of list) {
-            if (typeof inst.price !== 'number' || !Number.isFinite(inst.price) || inst.price <= 0) {
-              continue;
-            }
-            const listeners = tickListenersRef.current.get(inst.symbol);
-            if (listeners && listeners.size > 0) {
-              const tickEvent: LiveTickEvent = {
-                symbol: inst.symbol,
-                price: inst.category === 'Forex' && inst.bid > 0 ? inst.bid : inst.price,
-                bid: inst.bid,
-                ask: inst.ask,
-                time: nowSec,
-                receivedTime: nowSec,
-                provider: inst.providerName || inst.dataSource || 'polled',
-                tickType: 'QUOTE',
-              };
-              listeners.forEach((cb) => cb(tickEvent));
+            // Do not overwrite sub-second direct Binance WS ticks with slower REST poll
+            const lastDirect = directBinanceLastMs.get(inst.symbol) ?? 0;
+            if (nowMs - lastDirect >= 3_000) {
+              emitLiveTick(inst, nowSec);
             }
           }
-          setInstruments(list);
+          setInstruments((prev) => {
+            if (prev.length === 0) return list;
+            const prevMap = new Map(prev.map((i) => [i.symbol, i]));
+            return list.map((srv) => {
+              const lastDirect = directBinanceLastMs.get(srv.symbol) ?? 0;
+              if (nowMs - lastDirect < 3_000) {
+                const cur = prevMap.get(srv.symbol);
+                if (cur) return cur;
+              }
+              return srv;
+            });
+          });
         })
         .catch(() => {})
         .finally(() => {
-          inFlight = false;
+          allPollInFlight = false;
         });
     };
 
-    const timer = window.setInterval(pollLiveTicks, 3_000);
+    // Immediate first active quote fetch + 1s active chart cadence + 4s full watchlist cadence
+    pollActiveQuote();
+    const activeTimer = window.setInterval(pollActiveQuote, 1_000);
+    const allTimer = window.setInterval(pollAllWatchlist, 4_000);
+
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      window.clearInterval(activeTimer);
+      window.clearInterval(allTimer);
+      if (binanceReconnectTimer !== null) {
+        window.clearTimeout(binanceReconnectTimer);
+      }
+      if (binanceWs) {
+        try {
+          binanceWs.close();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [authUser, wsConnected]);
 

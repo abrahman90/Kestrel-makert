@@ -1090,6 +1090,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const ohlcCloseRef = useRef<HTMLSpanElement | null>(null);
   const ohlcDeltaRef = useRef<HTMLSpanElement | null>(null);
   const ohlcVolRef = useRef<HTMLSpanElement | null>(null);
+  const ohlcDayChangeRef = useRef<HTMLSpanElement | null>(null);
   const sellPriceRef = useRef<HTMLSpanElement | null>(null);
   const buyPriceRef = useRef<HTMLSpanElement | null>(null);
   const spreadBadgeRef = useRef<HTMLSpanElement | null>(null);
@@ -1790,7 +1791,11 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     return null;
   };
 
-  const syncOhlcLegendDom = (candle: Candle | undefined, dec: number) => {
+  const syncOhlcLegendDom = (
+    candle: Candle | undefined,
+    dec: number,
+    prevCandle?: Candle
+  ) => {
     if (!candle) return;
     const colorCls = candle.close >= candle.open ? 'text-[#089981]' : 'text-[#F23645]';
     if (ohlcOpenRef.current) {
@@ -1810,10 +1815,12 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       ohlcCloseRef.current.className = colorCls;
     }
     if (ohlcDeltaRef.current) {
-      const d = candle.close - candle.open;
-      const pct = candle.open > 0 ? (d / candle.open) * 100 : 0;
+      // TradingView-aligned bar change: close vs previous bar's close (falling back to open on bar 0)
+      const refBase = prevCandle && prevCandle.close > 0 ? prevCandle.close : candle.open;
+      const d = candle.close - refBase;
+      const pct = refBase > 0 ? (d / refBase) * 100 : 0;
       ohlcDeltaRef.current.textContent = `${d >= 0 ? '+' : ''}${d.toFixed(dec)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
-      ohlcDeltaRef.current.className = colorCls;
+      ohlcDeltaRef.current.className = d >= 0 ? 'text-[#089981]' : 'text-[#F23645]';
     }
     if (ohlcVolRef.current) {
       ohlcVolRef.current.textContent = candle.volume.toLocaleString();
@@ -1849,6 +1856,16 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       } else {
         spreadBadgeRef.current.textContent = instrument.spread;
       }
+    }
+    if (ohlcDayChangeRef.current) {
+      const dayDelta =
+        instrument.prevClose > 0 ? anchorClose - instrument.prevClose : instrument.change;
+      const dayPct =
+        instrument.prevClose > 0
+          ? (dayDelta / instrument.prevClose) * 100
+          : instrument.changePercent;
+      ohlcDayChangeRef.current.textContent = `Day ${dayDelta >= 0 ? '+' : ''}${dayDelta.toFixed(dec)} (${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%)`;
+      ohlcDayChangeRef.current.className = dayDelta >= 0 ? 'text-[#089981]' : 'text-[#F23645]';
     }
   };
 
@@ -1898,32 +1915,36 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       // Direct DOM update for OHLC + bar delta + volume legend readout (zero React commits on ticks or hover)
       if (frameDisplayCandles.length > 0) {
         const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;
-        const targetCandle =
+        const targetIdx =
           hoverIdx !== null && frameDisplayCandles[hoverIdx]
-            ? frameDisplayCandles[hoverIdx]
-            : frameDisplayCandles[frameDisplayCandles.length - 1];
+            ? hoverIdx
+            : frameDisplayCandles.length - 1;
+        const targetCandle = frameDisplayCandles[targetIdx];
+        const prevCandle = targetIdx > 0 ? frameDisplayCandles[targetIdx - 1] : undefined;
         const dec =
           typeof visualSettings.pricePrecision === 'number' &&
           visualSettings.pricePrecision >= 0 &&
           visualSettings.pricePrecision <= 8
             ? visualSettings.pricePrecision
             : instrument.decimals;
-        syncOhlcLegendDom(targetCandle, dec);
+        syncOhlcLegendDom(targetCandle, dec, prevCandle);
         syncBuySellDom(frameDisplayCandles[frameDisplayCandles.length - 1], dec);
       }
     } else if (frameDisplayCandles.length > 0) {
       const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;
-      const targetCandle =
+      const targetIdx =
         hoverIdx !== null && frameDisplayCandles[hoverIdx]
-          ? frameDisplayCandles[hoverIdx]
-          : frameDisplayCandles[frameDisplayCandles.length - 1];
+          ? hoverIdx
+          : frameDisplayCandles.length - 1;
+      const targetCandle = frameDisplayCandles[targetIdx];
+      const prevCandle = targetIdx > 0 ? frameDisplayCandles[targetIdx - 1] : undefined;
       const dec =
         typeof visualSettings.pricePrecision === 'number' &&
         visualSettings.pricePrecision >= 0 &&
         visualSettings.pricePrecision <= 8
           ? visualSettings.pricePrecision
           : instrument.decimals;
-      syncOhlcLegendDom(targetCandle, dec);
+      syncOhlcLegendDom(targetCandle, dec, prevCandle);
       syncBuySellDom(frameDisplayCandles[frameDisplayCandles.length - 1], dec);
       if (onHoverCandle && hoverIdx !== lastHoveredBarIdxRef.current) {
         lastHoveredBarIdxRef.current = hoverIdx;
@@ -6488,11 +6509,29 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     (visualSettings.statusBuySell ?? true) &&
     (visualSettings.tradingBuySellButtons ?? true);
 
-  // Populate imperative OHLC/delta/volume & Buy/Sell spans synchronously before paint without React-owned Text children
+  // Populate imperative OHLC/delta/volume & Buy/Sell/Day spans synchronously before paint without React-owned Text children
   useLayoutEffect(() => {
-    syncOhlcLegendDom(activeCandle, effectiveDisplayDecimals);
+    const activeIdx =
+      activeCandle && displayCandles.length > 0
+        ? displayCandles.findIndex((c) => c.time === activeCandle.time)
+        : -1;
+    const prevCandle = activeIdx > 0 ? displayCandles[activeIdx - 1] : undefined;
+    syncOhlcLegendDom(activeCandle, effectiveDisplayDecimals, prevCandle);
     syncBuySellDom(latestLiveBar ?? displayCandles[displayCandles.length - 1], effectiveDisplayDecimals);
-  }, [activeCandle, latestLiveBar, displayCandles, effectiveDisplayDecimals, statusOhlc, statusBarChange, statusVolume, statusBuySell]);
+  }, [
+    activeCandle,
+    latestLiveBar,
+    displayCandles,
+    effectiveDisplayDecimals,
+    statusOhlc,
+    statusBarChange,
+    statusVolume,
+    statusBuySell,
+    statusLastDayChange,
+    instrument.prevClose,
+    instrument.change,
+    instrument.changePercent,
+  ]);
   const statusIndicatorTitles = visualSettings.statusIndicatorTitles ?? true;
   const statusIndicatorInputs = visualSettings.statusIndicatorInputs ?? true;
   const statusIndicatorValues = visualSettings.statusIndicatorValues ?? true;
@@ -6744,15 +6783,9 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 )}
                 {statusLastDayChange && (
                   <span
-                    className={
-                      instrument.change >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                    }
-                  >
-                    Day {instrument.change >= 0 ? '+' : ''}
-                    {instrument.change.toFixed(effectiveDisplayDecimals)} (
-                    {instrument.changePercent >= 0 ? '+' : ''}
-                    {instrument.changePercent.toFixed(2)}%)
-                  </span>
+                    ref={ohlcDayChangeRef}
+                    className={instrument.change >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}
+                  />
                 )}
                 {compareInstrument && (
                   <span className={isLightChart ? 'text-[#D97706]' : 'text-[#F0B90B]'}>

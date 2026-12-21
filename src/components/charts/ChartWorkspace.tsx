@@ -540,7 +540,6 @@ export function ChartWorkspace({
       return true;
     }
   });
-  const [favoritesPeekSeq, setFavoritesPeekSeq] = useState<number>(0);
   const [helpModalToolId, setHelpModalToolId] = useState<DrawableToolId | null>(null);
 
   const handleToggleFavoriteTool = useCallback((toolId: DrawableToolId) => {
@@ -555,7 +554,6 @@ export function ChartWorkspace({
     } catch {
       // ignore
     }
-    setFavoritesPeekSeq((s) => s + 1);
   }, []);
 
   const handleToggleFavoritesBar = useCallback(() => {
@@ -565,9 +563,6 @@ export function ChartWorkspace({
         window.localStorage.setItem(SHOW_FAVORITES_BAR_STORAGE_KEY, String(next));
       } catch {
         // ignore
-      }
-      if (next) {
-        setFavoritesPeekSeq((s) => s + 1);
       }
       return next;
     });
@@ -4066,13 +4061,12 @@ export function ChartWorkspace({
               />
             )}
 
-            {/* Draggable Hover-Reveal Favorite Drawing Tools Toolbar */}
+            {/* Draggable Favorite Drawing Tools Toolbar (always visible while enabled via rail star) */}
             {showFavoritesBar && (
               <FavoriteDrawingToolbar
                 favoriteTools={favoriteDrawingTools}
                 activeTool={activeTool}
                 zoomMode={zoomMode}
-                peekSeq={favoritesPeekSeq}
                 onSelectTool={(toolId) => {
                   if (zoomMode) setZoomMode(false);
                   handleSelectTool(toolId);
@@ -4080,77 +4074,65 @@ export function ChartWorkspace({
               />
             )}
 
-            {/* Floating Chart Navigation Controls Bar (Bottom-Center of Chart) */}
+            {/* Floating Hover Chart Zoom / Pan / Reset Buttons (TradingView bottom-center style) */}
             {replay.phase !== 'active' &&
               (visualSettings.navigationButtonsVisibility ?? 'hover') !== 'hidden' && (
-              <div className="hidden sm:flex group/navpill absolute bottom-5 left-1/2 -translate-x-1/2 z-20 pt-4 pb-3 px-6">
+              <div className="hidden sm:flex group/navpill absolute bottom-4 left-1/2 -translate-x-1/2 z-20 pt-8 pb-3 px-12">
                 <div
-                  className={`flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-[var(--bg-surface)]/92 backdrop-blur-[2px] border border-[var(--border-subtle)] shadow-lg transition-opacity duration-200 ${
+                  className={`flex items-center gap-3 transition-opacity duration-200 ${
                     (visualSettings.navigationButtonsVisibility ?? 'hover') === 'hover'
                       ? 'opacity-0 group-hover/navpill:opacity-100 focus-within:opacity-100'
                       : 'opacity-100'
                   }`}
                 >
-                  <button
-                    type="button"
-                    aria-label="Scroll Left"
-                    onClick={() => issueNav('scroll_left')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Zoom out (Ctrl + Down Arrow)"
-                    onClick={() => issueNav('zoom_out')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Zoom in (Ctrl + Up Arrow)"
-                    onClick={() => issueNav('zoom_in')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Scroll Right"
-                    onClick={() => issueNav('scroll_right')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
-                  <button
-                    type="button"
-                    aria-label="Fit Chart to Screen"
-                    onClick={() => issueNav('fit')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <Maximize className="w-3.5 h-3.5" />
-                  </button>
+                  {/* Zoom Out (−) / Zoom In (+) */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Zoom out (Ctrl + Down Arrow)"
+                      onClick={() => issueNav('zoom_out')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center bg-[#1E222D]/95 hover:bg-[#2A2E39] text-[#D1D4DC] hover:text-white border border-[#2E3444] shadow-md transition-colors cursor-pointer"
+                    >
+                      <span className="text-base leading-none font-medium">−</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Zoom in (Ctrl + Up Arrow)"
+                      onClick={() => issueNav('zoom_in')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center bg-[#1E222D]/95 hover:bg-[#2A2E39] text-[#D1D4DC] hover:text-white border border-[#2E3444] shadow-md transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Scroll Left (<) / Scroll Right (>) */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Scroll Left"
+                      onClick={() => issueNav('scroll_left')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center bg-[#1E222D]/95 hover:bg-[#2A2E39] text-[#D1D4DC] hover:text-white border border-[#2E3444] shadow-md transition-colors cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Scroll Right"
+                      onClick={() => issueNav('scroll_right')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center bg-[#1E222D]/95 hover:bg-[#2A2E39] text-[#D1D4DC] hover:text-white border border-[#2E3444] shadow-md transition-colors cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Reset Chart View (↻) */}
                   <button
                     type="button"
                     aria-label="Reset Chart View"
                     onClick={() => issueNav('reset')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                    className="w-7 h-7 rounded-md flex items-center justify-center bg-[#1E222D]/95 hover:bg-[#2A2E39] text-[#D1D4DC] hover:text-white border border-[#2E3444] shadow-md transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Crosshair Mode: ${crosshairEnabled ? 'ON' : 'OFF'}`}
-                    onClick={() => setCrosshairEnabled((v) => !v)}
-                    className={`p-1.5 rounded cursor-pointer ${
-                      crosshairEnabled
-                        ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
-                    }`}
-                  >
-                    <Crosshair className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>

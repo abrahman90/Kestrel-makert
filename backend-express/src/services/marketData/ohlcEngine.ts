@@ -197,7 +197,7 @@ class MarketDataEngine {
   private symbolsByName = new Map<string, SymbolMeta>();
   private quotes = new Map<string, LiveQuote>();
   private formingCandles = new Map<string, CandleDto>(); // `${symbol}|${tf}`
-  private latestWindowCache = new MemoryLruCache<{ candles: CandleDto[]; dataSource: string }>(120, 15_000);
+  private latestWindowCache = new MemoryLruCache<{ candles: CandleDto[]; dataSource: string }>(120, 2_000);
   private backfillInFlight = new Set<string>();
   private lastTickByProvider = new Map<string, number>();
   private binanceWs: WebSocket | null = null;
@@ -205,6 +205,7 @@ class MarketDataEngine {
   private biquoteTimer: NodeJS.Timeout | null = null;
   private biquotePollBusy = false;
   private lastServerlessRefreshMs = 0;
+  private lastSymbolQuoteFetchMs = new Map<string, number>();
   private dailyRefSeededAtMs = 0;
   private realPrevCloseSymbols = new Set<string>();
   private simTimer: NodeJS.Timeout | null = null;
@@ -292,17 +293,64 @@ class MarketDataEngine {
         this.quotes.set(row.symbol, {
           symbol: row.symbol,
           price: base,
-          prevClose: roundToDecimals(base * 0.9985, meta.decimals),
+          prevClose: roundToDecimals(base, meta.decimals),
           bid: roundToDecimals(base, meta.decimals),
           ask: roundToDecimals(base + spread, meta.decimals),
-          high24h: roundToDecimals(base * 1.006, meta.decimals),
-          low24h: roundToDecimals(base * 0.994, meta.decimals),
+          high24h: roundToDecimals(base, meta.decimals),
+          low24h: roundToDecimals(base, meta.decimals),
           volume24h: 125_000,
           dataSource: KESTREL_TO_BINANCE[row.symbol] && config.marketData.binanceEnabled ? 'binance' : 'simulated',
           dataStatus: KESTREL_TO_BINANCE[row.symbol] && config.marketData.binanceEnabled ? 'LIVE' : 'SIMULATED',
           lastTickAtSec: nowSec,
         });
       }
+    }
+
+    // Hydrate real previous daily closes from persisted 1D candles in one fast SQL query
+    // so Vercel cold starts immediately have accurate TradingView-aligned daily % changes.
+    await this.hydrateDailyRefsFromDb().catch(() => {});
+  }
+
+  private async hydrateDailyRefsFromDb(): Promise<void> {
+    const res = await query<{
+      symbol: string;
+      open_time: Date;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      rn: number;
+    }>(
+      `SELECT s.symbol, c.open_time, c.open, c.high, c.low, c.close, c.rn
+       FROM (
+         SELECT symbol_id, open_time, open, high, low, close,
+                ROW_NUMBER() OVER (PARTITION BY symbol_id ORDER BY open_time DESC) AS rn
+         FROM candles
+         WHERE timeframe = '1D' AND data_source <> 'simulated'
+       ) c
+       JOIN symbols s ON s.id = c.symbol_id
+       WHERE c.rn <= 2`
+    );
+
+    const grouped = new Map<string, CandleDto[]>();
+    for (const r of res.rows) {
+      const arr = grouped.get(r.symbol) ?? [];
+      arr.push({
+        time: Math.floor(new Date(r.open_time).getTime() / 1000),
+        open: Number(r.open),
+        high: Number(r.high),
+        low: Number(r.low),
+        close: Number(r.close),
+        volume: 0,
+      });
+      grouped.set(r.symbol, arr);
+    }
+
+    for (const [sym, bars] of grouped.entries()) {
+      const meta = this.symbolsByName.get(sym);
+      if (!meta || bars.length === 0) continue;
+      bars.sort((a, b) => a.time - b.time);
+      this.applyDailyRefFromCandles(meta, bars, '1D');
     }
   }
 
@@ -357,6 +405,131 @@ class MarketDataEngine {
   }
 
   /**
+   * Fast-path targeted refresh for 1..N active symbols (e.g. GET /quotes?symbols=GBP/JPY
+   * or GET /candles?symbol=GBP/JPY). Avoids waiting on all 30 symbols or bulk 1D seeding
+   * so active chart prices and candles stay sub-second accurate on serverless hosts.
+   */
+  async refreshQuotesForSymbols(rawSymbols: string[], maxAgeMs = 650): Promise<void> {
+    if (config.marketData.mode === 'simulated' || rawSymbols.length === 0) return;
+    const now = Date.now();
+    const staleSymbols: SymbolMeta[] = [];
+
+    for (const raw of rawSymbols) {
+      const sym = raw.trim().toUpperCase();
+      const meta = this.symbolsByName.get(sym);
+      if (!meta) continue;
+      const lastMs = this.lastSymbolQuoteFetchMs.get(sym) ?? 0;
+      if (now - lastMs >= maxAgeMs) {
+        staleSymbols.push(meta);
+        this.lastSymbolQuoteFetchMs.set(sym, now);
+      }
+    }
+    if (staleSymbols.length === 0) return;
+
+    const tasks: Promise<void>[] = [];
+
+    const bqTargets = staleSymbols.filter((m) => supportsBiquoteSymbol(m.symbol));
+    if (biquoteClient.isConfigured() && bqTargets.length > 0) {
+      tasks.push(
+        (async () => {
+          const ticks = await biquoteClient.fetchLatestTicks(bqTargets.map((m) => m.symbol));
+          const nowSec = Math.floor(Date.now() / 1000);
+          for (const t of ticks) {
+            const meta = this.symbolsByName.get(t.canonicalSymbol);
+            if (!meta) continue;
+            if (t.marketState === 'closed') {
+              this.closedMarkets.add(meta.symbol);
+              continue;
+            }
+            this.closedMarkets.delete(meta.symbol);
+            const price = effectiveBiquotePrice(t, meta.category === 'Forex');
+            if (Number.isFinite(price) && price > 0) {
+              this.applyBiquoteRefFields(meta, t, price);
+              this.ingestTick(meta.symbol, price, 1, t.timestampSec || nowSec, 'biquote', t.bid, t.ask);
+            }
+          }
+        })().catch(() => {})
+      );
+
+      // If any targeted Biquote symbol still lacks a real 1D prevClose, fetch just its 2 daily bars
+      const missingRef = bqTargets.filter((m) => !this.realPrevCloseSymbols.has(m.symbol)).slice(0, 3);
+      for (const meta of missingRef) {
+        tasks.push(
+          (async () => {
+            const bars = await biquoteClient.fetchOhlcCandles(meta.symbol, '1D', 3, meta.decimals);
+            if (bars.length > 0) {
+              this.applyDailyRefFromCandles(meta, bars, '1D');
+              void this.persistCandles(meta.id, '1D', bars, 'biquote');
+            }
+          })().catch(() => {})
+        );
+      }
+    }
+
+    const binanceTargets = staleSymbols.filter((m) => Boolean(KESTREL_TO_BINANCE[m.symbol]));
+    if (config.marketData.binanceEnabled && binanceTargets.length > 0) {
+      tasks.push(
+        (async () => {
+          const pairList = binanceTargets.map((m) => KESTREL_TO_BINANCE[m.symbol]);
+          const symbolsParam = encodeURIComponent(JSON.stringify(pairList));
+          const resp = await fetch(
+            `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symbolsParam}`,
+            { signal: AbortSignal.timeout(2_500) }
+          );
+          if (!resp.ok) return;
+          const items = (await resp.json()) as Array<{
+            symbol?: string;
+            lastPrice?: string;
+            prevClosePrice?: string;
+            openPrice?: string;
+            highPrice?: string;
+            lowPrice?: string;
+            bidPrice?: string;
+            askPrice?: string;
+            volume?: string;
+          }>;
+          const nowSec = Math.floor(Date.now() / 1000);
+          for (const item of items) {
+            const kSym = item.symbol ? BINANCE_TO_KESTREL[item.symbol.toUpperCase()] : undefined;
+            const p = Number(item.lastPrice);
+            if (!kSym || !Number.isFinite(p) || p <= 0) continue;
+            const meta = this.symbolsByName.get(kSym);
+            if (!meta) continue;
+            const prevClose = Number(item.openPrice) || Number(item.prevClosePrice) || p;
+            const high24h = Number(item.highPrice) || p;
+            const low24h = Number(item.lowPrice) || p;
+            const bid = Number(item.bidPrice) || p;
+            const ask = Number(item.askPrice) || p;
+            const vol = Number(item.volume) || 0;
+            this.realPrevCloseSymbols.add(kSym);
+            this.quotes.set(kSym, {
+              symbol: kSym,
+              price: roundToDecimals(p, meta.decimals),
+              prevClose: roundToDecimals(prevClose, meta.decimals),
+              bid: roundToDecimals(bid, meta.decimals),
+              ask: roundToDecimals(ask, meta.decimals),
+              high24h: roundToDecimals(high24h, meta.decimals),
+              low24h: roundToDecimals(low24h, meta.decimals),
+              volume24h: vol,
+              dataSource: 'binance',
+              dataStatus: 'LIVE',
+              lastTickAtSec: nowSec,
+            });
+            this.lastTickByProvider.set('binance', nowSec);
+          }
+        })().catch(() => {})
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((resolve) => setTimeout(resolve, 2_500)),
+      ]);
+    }
+  }
+
+  /**
    * On-demand live quote refresh for stateless serverless hosts (e.g. Vercel)
    * where background polling timers do not run between requests.
    */
@@ -386,6 +559,7 @@ class MarketDataEngine {
             if (Number.isFinite(price) && price > 0) {
               this.applyBiquoteRefFields(meta, t, price);
               this.ingestTick(meta.symbol, price, 1, t.timestampSec || nowSec, 'biquote', t.bid, t.ask);
+              this.lastSymbolQuoteFetchMs.set(meta.symbol, now);
             }
           }
         })().catch(() => {})
@@ -396,10 +570,10 @@ class MarketDataEngine {
       tasks.push(
         (async () => {
           const symbolsParam = encodeURIComponent(JSON.stringify(Object.keys(BINANCE_TO_KESTREL)));
-          // Use 24hr ticker so Crypto has exact real prevClose, high24h, low24h, and volume24h
+          // Use 24hr ticker so Crypto has exact real open/prevClose, high24h, low24h, and volume24h
           const resp = await fetch(
             `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symbolsParam}`,
-            { signal: AbortSignal.timeout(3_500) }
+            { signal: AbortSignal.timeout(2_500) }
           );
           if (!resp.ok) return;
           const items = (await resp.json()) as Array<{
@@ -420,13 +594,14 @@ class MarketDataEngine {
             if (!kSym || !Number.isFinite(p) || p <= 0) continue;
             const meta = this.symbolsByName.get(kSym);
             if (!meta) continue;
-            const prevClose = Number(item.prevClosePrice) || Number(item.openPrice) || p;
+            const prevClose = Number(item.openPrice) || Number(item.prevClosePrice) || p;
             const high24h = Number(item.highPrice) || p;
             const low24h = Number(item.lowPrice) || p;
             const bid = Number(item.bidPrice) || p;
             const ask = Number(item.askPrice) || p;
             const vol = Number(item.volume) || 0;
             this.realPrevCloseSymbols.add(kSym);
+            this.lastSymbolQuoteFetchMs.set(kSym, now);
             this.quotes.set(kSym, {
               symbol: kSym,
               price: roundToDecimals(p, meta.decimals),
@@ -446,7 +621,7 @@ class MarketDataEngine {
       );
     }
 
-    // Seed real previous daily closes for Forex/Metals/Indices once every 15 minutes
+    // Seed missing 1D daily closes in the background (or bounded 2s on cold start) so quotes never stall
     if (biquoteClient.isConfigured() && now - this.dailyRefSeededAtMs > 15 * 60_000) {
       tasks.push(this.seedDailyReferenceCloses().catch(() => {}));
     }
@@ -454,7 +629,7 @@ class MarketDataEngine {
     if (tasks.length > 0) {
       await Promise.race([
         Promise.allSettled(tasks),
-        new Promise((resolve) => setTimeout(resolve, 3_500)),
+        new Promise((resolve) => setTimeout(resolve, 2_500)),
       ]);
     }
   }
@@ -500,43 +675,35 @@ class MarketDataEngine {
 
     await Promise.allSettled(
       bqSymbols.map(async (meta) => {
-        const bars = await biquoteClient.fetchOhlcCandles(meta.symbol, '1D', 2, meta.decimals);
+        const bars = await biquoteClient.fetchOhlcCandles(meta.symbol, '1D', 3, meta.decimals);
         if (bars.length > 0) {
-          this.applyDailyRefFromCandles(meta, bars);
+          this.applyDailyRefFromCandles(meta, bars, '1D');
+          void this.persistCandles(meta.id, '1D', bars, 'biquote');
         }
       })
     );
   }
 
-  private applyDailyRefFromCandles(meta: SymbolMeta, bars: CandleDto[]): void {
-    if (bars.length === 0) return;
-    const nowUtcMidnightSec = Math.floor(Date.now() / 86_400_000) * 86_400;
-    const prevDayBars = bars.filter((b) => b.time < nowUtcMidnightSec);
-    const refPrevClose =
-      prevDayBars.length > 0
-        ? prevDayBars[prevDayBars.length - 1].close
-        : bars.length >= 2
-          ? bars[bars.length - 2].close
-          : bars[0].open;
+  private applyDailyRefFromCandles(
+    meta: SymbolMeta,
+    bars: CandleDto[],
+    timeframe: Timeframe
+  ): void {
+    // CRITICAL: Only derive daily prevClose from true 1D bars (never from 1m/5m/15m/1h intraday bars,
+    // which previously overwrote prevClose with a 1-minute close or mismatched midnight bar!).
+    if (timeframe !== '1D' || bars.length === 0) return;
+
+    const latestBar = bars[bars.length - 1];
+    const refPrevClose = bars.length >= 2 ? bars[bars.length - 2].close : latestBar.open;
 
     if (!Number.isFinite(refPrevClose) || refPrevClose <= 0) return;
-
-    const last24Cutoff = Math.floor(Date.now() / 1000) - 86_400;
-    const recent = bars.filter((b) => b.time >= last24Cutoff);
-    const rangeBars = recent.length > 0 ? recent : [bars[bars.length - 1]];
-    let hi = -Infinity;
-    let lo = Infinity;
-    for (const b of rangeBars) {
-      if (b.high > hi) hi = b.high;
-      if (b.low < lo) lo = b.low;
-    }
 
     this.realPrevCloseSymbols.add(meta.symbol);
     const cur = this.quotes.get(meta.symbol);
     if (cur) {
       cur.prevClose = roundToDecimals(refPrevClose, meta.decimals);
-      if (Number.isFinite(hi)) cur.high24h = roundToDecimals(Math.max(hi, cur.price), meta.decimals);
-      if (Number.isFinite(lo)) cur.low24h = roundToDecimals(Math.min(lo, cur.price), meta.decimals);
+      cur.high24h = roundToDecimals(Math.max(latestBar.high, cur.price), meta.decimals);
+      cur.low24h = roundToDecimals(Math.min(latestBar.low, cur.price), meta.decimals);
     }
   }
 
@@ -1030,9 +1197,9 @@ class MarketDataEngine {
       }
     }
 
-    // Derive true daily prevClose / high24h / low24h from real bars so Watchlist % matches TradingView
-    if (isLatestWindow && rows.length > 0 && dataSource !== 'simulated') {
-      this.applyDailyRefFromCandles(meta, rows);
+    // Derive true daily prevClose / high24h / low24h ONLY from real 1D bars so Watchlist % matches TradingView
+    if (isLatestWindow && rows.length > 0 && dataSource !== 'simulated' && params.timeframe === '1D') {
+      this.applyDailyRefFromCandles(meta, rows, '1D');
     }
 
     // Align forming tip candle with current live quote so chart last bar matches Sell/Buy price

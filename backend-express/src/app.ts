@@ -117,7 +117,7 @@ export function createApp() {
       void (async () => {
         try {
           await ensureServerlessReady();
-          if (req.url && /\/symbols\b|\/quotes\b|\/screener\/run\b|\/candles\b/.test(req.url)) {
+          if (req.url && /\/screener\/run\b/.test(req.url)) {
             await marketDataEngine.refreshQuotesIfStale(2_500);
           }
           next();

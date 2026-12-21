@@ -11,8 +11,6 @@ export interface FavoriteDrawingToolbarProps {
   activeTool: DrawingTool;
   zoomMode?: boolean;
   onSelectTool: (tool: DrawableToolId) => void;
-  /** Increment to briefly reveal the floating bar (e.g. after adding a favorite). */
-  peekSeq?: number;
 }
 
 interface BarPosition {
@@ -48,17 +46,11 @@ export function FavoriteDrawingToolbar({
   activeTool,
   zoomMode = false,
   onSelectTool,
-  peekSeq = 0,
 }: FavoriteDrawingToolbarProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<BarPosition>(loadBarPosition);
   const [isDragging, setIsDragging] = useState(false);
-  const [isHovered, setIsHovered] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
-  const [isPeeking, setIsPeeking] = useState(false);
   const dragOffsetRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
-  const peekTimerRef = useRef<number | null>(null);
-  const lastPeekSeqRef = useRef<number>(peekSeq);
 
   const resolvedTools = useMemo(() => {
     const byId = new Map(ALL_DRAWING_TOOLS.map((t) => [t.id, t]));
@@ -66,28 +58,6 @@ export function FavoriteDrawingToolbar({
       .map((id) => byId.get(id))
       .filter((t): t is NonNullable<typeof t> => Boolean(t));
   }, [favoriteTools]);
-
-  // Briefly reveal the bar when a user stars a tool or toggles the bar on
-  useEffect(() => {
-    if (peekSeq === lastPeekSeqRef.current) return;
-    lastPeekSeqRef.current = peekSeq;
-    setIsPeeking(true);
-    if (peekTimerRef.current !== null) {
-      window.clearTimeout(peekTimerRef.current);
-    }
-    peekTimerRef.current = window.setTimeout(() => {
-      setIsPeeking(false);
-      peekTimerRef.current = null;
-    }, 2400);
-  }, [peekSeq]);
-
-  useEffect(() => {
-    return () => {
-      if (peekTimerRef.current !== null) {
-        window.clearTimeout(peekTimerRef.current);
-      }
-    };
-  }, []);
 
   // Clamp saved position inside parent chart container on resize or tool count change
   useEffect(() => {
@@ -147,28 +117,16 @@ export function FavoriteDrawingToolbar({
 
   if (resolvedTools.length === 0) return null;
 
-  const isVisible = isHovered || isDragging || isFocused || isPeeking;
-
   return (
     <div
       ref={wrapperRef}
       style={{ left: pos.x, top: pos.y }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onFocus={() => setIsFocused(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setIsFocused(false);
-        }
-      }}
-      className="hidden sm:block absolute z-20 p-2 -m-2 select-none"
+      className="hidden sm:block absolute z-20 select-none"
     >
       <div
         role="toolbar"
         aria-label="Favorite drawing tools"
-        className={`flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-[#131722]/95 border border-[#2A2E39] shadow-[0_8px_28px_rgba(0,0,0,0.48)] transition-opacity duration-200 ${
-          isVisible ? 'opacity-100' : 'opacity-0'
-        }`}
+        className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-[#131722]/95 border border-[#2A2E39] shadow-[0_8px_28px_rgba(0,0,0,0.48)]"
       >
         {/* 6-dot Drag Handle (matching TradingView floating Favorites pill) */}
         <button
