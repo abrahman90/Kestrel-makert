@@ -8,6 +8,12 @@ import { config } from '../config.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function readSchemaSql(): Promise<string> {
+  // Primary static URL so @vercel/nft automatically traces and bundles dist/db/schema.sql
+  try {
+    return await fs.readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  } catch {
+    // fall through to path fallbacks
+  }
   const candidates = [
     path.join(__dirname, 'schema.sql'),
     path.join(process.cwd(), 'dist', 'db', 'schema.sql'),
