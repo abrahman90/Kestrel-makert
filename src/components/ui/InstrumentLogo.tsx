@@ -142,6 +142,54 @@ function CurrencyFlagCircle({
             <rect x={x} y={y + (2 * d) / 3} width={d} height={d / 3} fill="#FFCE00" />
           </>
         );
+      case 'CNY':
+      case 'CNH':
+        return (
+          <>
+            <rect x={x} y={y} width={d} height={d} fill="#DE2910" />
+            <circle cx={x + d * 0.28} cy={y + d * 0.32} r={r * 0.22} fill="#FFDE00" />
+            <circle cx={x + d * 0.52} cy={y + d * 0.18} r={r * 0.08} fill="#FFDE00" />
+            <circle cx={x + d * 0.58} cy={y + d * 0.30} r={r * 0.08} fill="#FFDE00" />
+            <circle cx={x + d * 0.56} cy={y + d * 0.44} r={r * 0.08} fill="#FFDE00" />
+            <circle cx={x + d * 0.46} cy={y + d * 0.52} r={r * 0.08} fill="#FFDE00" />
+          </>
+        );
+      case 'MXN':
+        return (
+          <>
+            <rect x={x} y={y} width={d / 3} height={d} fill="#006847" />
+            <rect x={x + d / 3} y={y} width={d / 3} height={d} fill="#FFFFFF" />
+            <rect x={x + (2 * d) / 3} y={y} width={d / 3} height={d} fill="#CE1126" />
+            <circle cx={cx} cy={cy} r={r * 0.16} fill="#8C6239" />
+          </>
+        );
+      case 'TRY':
+        return (
+          <>
+            <rect x={x} y={y} width={d} height={d} fill="#E30A17" />
+            <circle cx={cx - r * 0.12} cy={cy} r={r * 0.36} fill="#FFFFFF" />
+            <circle cx={cx - r * 0.02} cy={cy} r={r * 0.28} fill="#E30A17" />
+            <circle cx={cx + r * 0.32} cy={cy} r={r * 0.11} fill="#FFFFFF" />
+          </>
+        );
+      case 'SEK':
+        return (
+          <>
+            <rect x={x} y={y} width={d} height={d} fill="#006AA7" />
+            <rect x={x + d * 0.28} y={y} width={d * 0.18} height={d} fill="#FECC02" />
+            <rect x={x} y={cy - r * 0.18} width={d} height={r * 0.36} fill="#FECC02" />
+          </>
+        );
+      case 'NOK':
+        return (
+          <>
+            <rect x={x} y={y} width={d} height={d} fill="#BA0C2F" />
+            <rect x={x + d * 0.24} y={y} width={d * 0.24} height={d} fill="#FFFFFF" />
+            <rect x={x} y={cy - r * 0.24} width={d} height={r * 0.48} fill="#FFFFFF" />
+            <rect x={x + d * 0.3} y={y} width={d * 0.12} height={d} fill="#00205B" />
+            <rect x={x} y={cy - r * 0.12} width={d} height={r * 0.24} fill="#00205B" />
+          </>
+        );
       case 'XAU':
         return (
           <>
@@ -266,6 +314,70 @@ const SINGLE_BADGE_STYLES: Record<
   BRENT: { bg: '#0F172A', fg: '#38BDF8', label: 'OIL', kind: 'oil' },
   NGAS: { bg: '#0EA5E9', fg: '#FFFFFF', label: 'NG', kind: 'gas' },
 };
+
+const CURRENCY_FLAG_ALIASES: Record<string, string> = {
+  EUR: 'EUR',
+  EU: 'EUR',
+  EURO: 'EUR',
+  EMU: 'EUR',
+  GBP: 'GBP',
+  UK: 'GBP',
+  GB: 'GBP',
+  USD: 'USD',
+  US: 'USD',
+  USA: 'USD',
+  JPY: 'JPY',
+  JP: 'JPY',
+  CHF: 'CHF',
+  CH: 'CHF',
+  CAD: 'CAD',
+  CA: 'CAD',
+  AUD: 'AUD',
+  AU: 'AUD',
+  NZD: 'NZD',
+  NZ: 'NZD',
+  ZAR: 'ZAR',
+  ZA: 'ZAR',
+  CNY: 'CNY',
+  CNH: 'CNY',
+  CN: 'CNY',
+  MXN: 'MXN',
+  TRY: 'TRY',
+  SEK: 'SEK',
+  NOK: 'NOK',
+  DE: 'DE',
+  XAU: 'XAU',
+  XAG: 'XAG',
+};
+
+/**
+ * Renders a circular flag/currency emblem for a single currency or country code
+ * (e.g. EUR, GBP, USD, JPY, CHF, CAD, AUD, NZD, ZAR, CNY).
+ */
+export function CurrencyFlagLogo({
+  code,
+  size = 20,
+  className = '',
+}: {
+  code: string;
+  size?: number;
+  className?: string;
+}) {
+  const uid = useId();
+  const normalized = CURRENCY_FLAG_ALIASES[(code || '').trim().toUpperCase()] || (code || '').trim().toUpperCase();
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 28 28"
+      className={`shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      <CurrencyFlagCircle code={normalized} cx={14} cy={14} r={12.5} clipId={`${uid}-ccy`} />
+    </svg>
+  );
+}
 
 export function InstrumentLogo({
   symbol,

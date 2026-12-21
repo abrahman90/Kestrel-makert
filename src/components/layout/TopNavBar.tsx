@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
+  ArrowLeft,
   Bell,
   LogOut,
-  Menu,
   Moon,
   Search,
   Settings,
@@ -28,10 +28,9 @@ const QUICK_NAV: { id: NavSection; label: string }[] = [
 ];
 
 export function TopNavBar({
-  onToggleMobileNav,
   onOpenAdmin,
 }: {
-  onToggleMobileNav: () => void;
+  onToggleMobileNav?: () => void;
   onOpenAdmin?: () => void;
 }) {
   const {
@@ -77,18 +76,16 @@ export function TopNavBar({
 
   return (
     <header className="h-12 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-3 lg:px-4 flex items-center justify-between gap-4 z-30">
-      {/* Left Zone: Mobile Menu + Brand Wordmark + Market Category Selector */}
-      <div className="flex items-center gap-3 min-w-0">
+      {/* Left Zone: Back to Chart + Brand Wordmark + Quick Nav */}
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
-          onClick={onToggleMobileNav}
-          title="Open navigation menu"
-          aria-label="Toggle navigation sidebar"
-          className={`${
-            activeScreen === 'charts' ? 'flex' : 'lg:hidden flex'
-          } p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer`}
+          onClick={() => setActiveScreen('charts')}
+          title="Return to Live Chart"
+          className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded bg-[#2962FF]/15 hover:bg-[#2962FF]/25 border border-[#2962FF]/35 text-xs font-semibold text-[#60A5FA] hover:text-white transition-colors cursor-pointer shrink-0"
         >
-          <Menu className="w-4 h-4" />
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Chart</span>
         </button>
 
         <button

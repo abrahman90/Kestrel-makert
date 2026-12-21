@@ -34,6 +34,7 @@ import {
   AudioUnlockState,
 } from '../utils/alertSoundManager';
 import { chartTelemetry } from '../utils/chartTelemetry';
+import { ActivePineScript } from '../utils/pineScriptEngine';
 import { showDesktopAlertNotification } from '../utils/desktopNotification';
 import {
   applyTickBatchToInstruments,
@@ -187,6 +188,15 @@ interface PlatformContextValue {
   audioUnlockState: AudioUnlockState;
   unlockAlertAudio: () => Promise<boolean>;
   testAlertSound: (volumeOverride?: number) => Promise<boolean>;
+  pineScripts: ActivePineScript[];
+  upsertPineScript: (script: Omit<ActivePineScript, 'id' | 'updatedAt'> & { id?: string }) => ActivePineScript;
+  togglePineScriptVisibility: (id: string) => void;
+  updatePineScriptInputs: (id: string, inputOverrides: Record<string, string>) => void;
+  duplicatePineScript: (id: string) => void;
+  reorderPineScript: (id: string, direction: 'front' | 'back') => void;
+  removePineScript: (id: string) => void;
+  pineEditorRequest: { scriptId: string; seq: number } | null;
+  openPineScriptInEditor: (id: string) => void;
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
@@ -218,7 +228,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [authUser, setAuthUser] = useState<AuthUserDto | null>(null);
 
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark');
-  const [activeScreen, setActiveScreen] = useState<NavSection>('overview');
+  const [activeScreen, setActiveScreen] = useState<NavSection>('charts');
   const [globalCategory, setGlobalCategory] = useState<MarketCategory>('All');
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('NVDA');
@@ -245,6 +255,112 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     alertSoundEngine.getState()
   );
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [pineScripts, setPineScripts] = useState<ActivePineScript[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('kestrel_active_pine_scripts_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('kestrel_active_pine_scripts_v1', JSON.stringify(pineScripts));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pineScripts]);
+
+  const upsertPineScript = useCallback(
+    (script: Omit<ActivePineScript, 'id' | 'updatedAt'> & { id?: string }): ActivePineScript => {
+      const now = Date.now();
+      const id =
+        script.id ||
+        `pine-${script.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '') || now}`;
+      const record: ActivePineScript = {
+        id,
+        name: script.name,
+        shortTitle: script.shortTitle || script.name,
+        code: script.code,
+        overlay: script.overlay,
+        visible: script.visible,
+        updatedAt: now,
+      };
+      setPineScripts((prev) => {
+        const idx = prev.findIndex((p) => p.id === id || p.name === record.name);
+        if (idx >= 0) {
+          const next = prev.slice();
+          next[idx] = { ...record, id: prev[idx].id };
+          return next;
+        }
+        return [...prev, record];
+      });
+      return record;
+    },
+    []
+  );
+
+  const togglePineScriptVisibility = useCallback((id: string) => {
+    setPineScripts((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, visible: !p.visible } : p))
+    );
+  }, []);
+
+  const updatePineScriptInputs = useCallback(
+    (id: string, inputOverrides: Record<string, string>) => {
+      setPineScripts((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, inputOverrides, updatedAt: Date.now() } : p))
+      );
+    },
+    []
+  );
+
+  const duplicatePineScript = useCallback((id: string) => {
+    setPineScripts((prev) => {
+      const src = prev.find((p) => p.id === id);
+      if (!src) return prev;
+      const now = Date.now();
+      return [
+        ...prev,
+        {
+          ...src,
+          id: `${src.id}-copy-${now}`,
+          name: `${src.name} (Copy)`,
+          shortTitle: `${src.shortTitle} (Copy)`,
+          updatedAt: now,
+        },
+      ];
+    });
+  }, []);
+
+  const reorderPineScript = useCallback((id: string, direction: 'front' | 'back') => {
+    setPineScripts((prev) => {
+      const idx = prev.findIndex((p) => p.id === id);
+      if (idx < 0) return prev;
+      const item = prev[idx];
+      const rest = prev.filter((_, i) => i !== idx);
+      return direction === 'front' ? [...rest, item] : [item, ...rest];
+    });
+  }, []);
+
+  const removePineScript = useCallback((id: string) => {
+    setPineScripts((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const [pineEditorRequest, setPineEditorRequest] = useState<{
+    scriptId: string;
+    seq: number;
+  } | null>(null);
+
+  const openPineScriptInEditor = useCallback((scriptId: string) => {
+    setPineEditorRequest((prev) => ({ scriptId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const candleListenersRef = useRef<Map<string, Set<(candle: Candle, meta?: CandleStreamMeta) => void>>>(new Map());
@@ -904,6 +1020,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           timeframe: tf,
         });
         for (const staleSub of diff.toUnsubscribe) {
+          console.debug('[Kestrel WS] unsubscribe candle', {
+            symbol: staleSub.symbol,
+            timeframe: staleSub.timeframe,
+          });
           sendWsMessage({
             action: 'unsubscribe',
             symbols: [staleSub.symbol],
@@ -911,6 +1031,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           });
         }
         for (const nextSub of diff.toSubscribe) {
+          console.debug('[Kestrel WS] subscribe candle', {
+            symbol: nextSub.symbol,
+            timeframe: nextSub.timeframe,
+          });
           sendWsMessage({
             action: 'subscribe',
             symbols: [nextSub.symbol],
@@ -933,6 +1057,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               chartTelemetry.setWsSubscriptionCount(
                 subscribedSymbolsRef.current.length + activeServerCandleSubsRef.current.size
               );
+              console.debug('[Kestrel WS] unsubscribe candle', { symbol, timeframe: tf });
               // Unsubscribe only this (symbol, timeframe) candle stream; keep tick quotes intact
               sendWsMessage({
                 action: 'unsubscribe',
@@ -983,6 +1108,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }
       set.add(listener);
 
+      console.debug('[Kestrel WS] subscribe tick', {
+        symbol,
+        listenersForSymbol: set.size,
+      });
+
       if (isFirst && !subscribedSymbolsRef.current.includes(symbol)) {
         subscribedSymbolsRef.current = [...subscribedSymbolsRef.current, symbol];
         sendWsMessage({
@@ -996,6 +1126,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         const cur = tickListenersRef.current.get(symbol);
         if (cur) {
           cur.delete(listener);
+          console.debug('[Kestrel WS] unsubscribe tick', {
+            symbol,
+            remainingListeners: cur.size,
+          });
           if (cur.size === 0) {
             tickListenersRef.current.delete(symbol);
           }
@@ -1233,13 +1367,63 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       syncSymbols();
     }
     const intervalMs =
-      activeScreen === 'overview' || activeScreen === 'markets' || !wsConnected ? 12_000 : 60_000;
+      activeScreen === 'overview' || activeScreen === 'markets' ? 12_000 : 60_000;
     const timer = window.setInterval(syncSymbols, intervalMs);
     return () => {
       disposed = true;
       window.clearInterval(timer);
     };
   }, [authUser, activeScreen, wsConnected]);
+
+  // Real-time REST live-tick fallback when WebSocket is unavailable (e.g. serverless hosts like Vercel):
+  // Polls live quotes every 3s while the tab is visible and feeds updates directly into chart tick listeners
+  // so forming candles, axis price, legend, and watchlist stay live without extra React commits.
+  useEffect(() => {
+    if (!authUser || wsConnected) return;
+    let disposed = false;
+    let inFlight = false;
+
+    const pollLiveTicks = () => {
+      if (disposed || inFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      inFlight = true;
+      kestrelApi
+        .listSymbols()
+        .then((list) => {
+          if (disposed || list.length === 0) return;
+          const nowSec = Math.floor(Date.now() / 1000);
+          for (const inst of list) {
+            if (typeof inst.price !== 'number' || !Number.isFinite(inst.price) || inst.price <= 0) {
+              continue;
+            }
+            const listeners = tickListenersRef.current.get(inst.symbol);
+            if (listeners && listeners.size > 0) {
+              const tickEvent: LiveTickEvent = {
+                symbol: inst.symbol,
+                price: inst.category === 'Forex' && inst.bid > 0 ? inst.bid : inst.price,
+                bid: inst.bid,
+                ask: inst.ask,
+                time: nowSec,
+                receivedTime: nowSec,
+                provider: inst.providerName || inst.dataSource || 'polled',
+                tickType: 'QUOTE',
+              };
+              listeners.forEach((cb) => cb(tickEvent));
+            }
+          }
+          setInstruments(list);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    const timer = window.setInterval(pollLiveTicks, 3_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [authUser, wsConnected]);
 
   const refreshMarketData = useCallback(async () => {
     const [symbolsRes, newsRes, calRes, summaryRes, holdingsRes, txRes] = await Promise.allSettled([
@@ -1490,6 +1674,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       audioUnlockState,
       unlockAlertAudio,
       testAlertSound,
+      pineScripts,
+      upsertPineScript,
+      togglePineScriptVisibility,
+      updatePineScriptInputs,
+      duplicatePineScript,
+      reorderPineScript,
+      removePineScript,
+      pineEditorRequest,
+      openPineScriptInEditor,
     }),
     [
       authReady,
@@ -1557,6 +1750,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       audioUnlockState,
       unlockAlertAudio,
       testAlertSound,
+      pineScripts,
+      upsertPineScript,
+      togglePineScriptVisibility,
+      updatePineScriptInputs,
+      duplicatePineScript,
+      reorderPineScript,
+      removePineScript,
+      pineEditorRequest,
+      openPineScriptInEditor,
     ]
   );
 

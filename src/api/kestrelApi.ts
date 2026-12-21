@@ -30,11 +30,11 @@ import {
 
 const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ||
   'http://localhost:8080/api/v1'
-).replace(/\/$/, '');
+).trim().replace(/\/+$/, '');
 
 const WS_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WS_BASE_URL ||
   'ws://localhost:8080/ws/market'
-).replace(/\/$/, '');
+).trim().replace(/\/+$/, '');
 
 const REFRESH_TOKEN_STORAGE_KEY = 'kestrel_refresh_token';
 

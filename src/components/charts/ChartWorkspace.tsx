@@ -1,4 +1,4 @@
-import React, { Profiler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BellPlus,
@@ -9,11 +9,11 @@ import {
   ChevronRight,
   Crosshair,
   GitCompare,
-  Layers,
-  List,
+  LogOut,
   Maximize,
   Maximize2,
   Minimize2,
+  Moon,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -21,8 +21,13 @@ import {
   Rewind,
   RotateCcw,
   Search,
+  Settings,
   Settings2,
+  Shield,
+  Sun,
+  TrendingUp,
   Undo2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -69,7 +74,9 @@ import {
   mergeLatestWindowWithCached,
 } from '../../utils/chartCandleCache';
 import { ChartHistoryPrefetcher } from '../../utils/chartHistoryPrefetcher';
-import { ChartLiveSeriesStore } from '../../utils/chartLiveSeriesStore';
+import { ChartContext, ChartLiveSeriesStore } from '../../utils/chartLiveSeriesStore';
+import { ChartContextController } from '../../utils/chartContextController';
+import { computeFlatCandleRatio } from '../../utils/chartPriceScale';
 import { resolveMarketFreshness } from '../../utils/marketFreshness';
 import {
   ensureDrawingTimestamps,
@@ -85,8 +92,9 @@ import {
   mergeRemoteAndLocalDrawings,
   saveLocalDrawings,
 } from '../../utils/drawingStorage';
-import { applyLiveCandleUpdate } from '../../utils/liveCandleUpdater';
 import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
+import { UserAvatar } from '../ui/UserAvatar';
+import { isAdminUser } from '../../utils/adminGuard';
 import { Button, Modal, PriceChangeText, Select } from '../ui/DesignSystem';
 import {
   DrawingContextualToolbar,
@@ -113,6 +121,7 @@ import {
 import { TimeframeSelector } from './TimeframeSelector';
 import { ReplayControls } from './ReplayControls';
 import { ChartSettingsModal } from './settings/ChartSettingsModal';
+import { PineScriptSettingsModal } from './PineScriptSettingsModal';
 import { getDefaultVisualSettings } from './settings/settingsTemplates';
 import { SymbolNewsAndStatsPanel } from './SymbolNewsAndStatsPanel';
 import { WatchlistPanel } from './WatchlistPanel';
@@ -447,17 +456,32 @@ function mergeTemplates(remote: DrawingTemplate[], local: DrawingTemplate[]): Dr
   return Array.from(byId.values());
 }
 
-export function ChartWorkspace() {
+export interface ChartWorkspaceProps {
+  externalRightPanelOpen?: boolean;
+  externalRightPanelTab?: 'market' | 'objects';
+  onRightPanelStateChange?: (open: boolean, tab: 'market' | 'objects') => void;
+  onDrawingCountChange?: (count: number) => void;
+  onOpenAdmin?: () => void;
+}
+
+export function ChartWorkspace({
+  externalRightPanelOpen,
+  externalRightPanelTab,
+  onRightPanelStateChange,
+  onDrawingCountChange,
+  onOpenAdmin,
+}: ChartWorkspaceProps = {}) {
   const {
     theme,
+    toggleTheme,
     authUser,
+    setActiveScreen,
     instruments,
     selectedSymbol,
     setSelectedSymbol,
     timeframe,
     setTimeframe,
     wsConnected,
-    subscribeCandleStream,
     subscribeCandleRefresh,
     subscribeTickStream,
     watchlists,
@@ -474,7 +498,38 @@ export function ChartWorkspace() {
     openNewsForSymbol,
     setIsSearchModalOpen,
     pushToast,
+    unreadNotifications,
+    audioUnlockState,
+    unlockAlertAudio,
+    logout,
+    pineScripts,
+    togglePineScriptVisibility,
+    updatePineScriptInputs,
+    duplicatePineScript,
+    reorderPineScript,
+    removePineScript,
+    openPineScriptInEditor,
   } = usePlatform();
+
+  const [pineSettingsScriptId, setPineSettingsScriptId] = useState<string | null>(null);
+  const pineSettingsScript = useMemo(
+    () => pineScripts.find((p) => p.id === pineSettingsScriptId) ?? null,
+    [pineScripts, pineSettingsScriptId]
+  );
+
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [accountMenuOpen]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const exportImageRef = useRef<(() => string | null) | null>(null);
@@ -515,8 +570,14 @@ export function ChartWorkspace() {
   const oldestRequestedBeforeRef = useRef<number | null>(null);
   const olderHistoryAbortRef = useRef<AbortController | null>(null);
   const historySessionKeyRef = useRef<string>('');
-  const hydratedSessionKeyRef = useRef<string>('');
-  const pendingLiveCandlesRef = useRef<Array<{ candle: Candle; closed?: boolean }>>([]);
+  const contextControllerRef = useRef<ChartContextController | null>(null);
+  const activeInstrumentRef = useRef(instrument);
+  activeInstrumentRef.current = instrument;
+  const userMaxHistoryBarsRef = useRef<number>(userMaxHistoryBars);
+  userMaxHistoryBarsRef.current = userMaxHistoryBars;
+  const sidebarPriceRef = useRef<HTMLSpanElement | null>(null);
+  const sidebarBidAskRef = useRef<HTMLSpanElement | null>(null);
+  const sidebarSpreadRef = useRef<HTMLSpanElement | null>(null);
   const tempIdToServerIdRef = useRef<Map<string, string>>(new Map());
   const pendingPatchesForTempIdRef = useRef<Map<string, Record<string, unknown>>>(new Map());
   const [compareCandles, setCompareCandles] = useState<Candle[] | null>(null);
@@ -592,9 +653,28 @@ export function ChartWorkspace() {
   const [crosshairEnabled, setCrosshairEnabled] = useState(true);
 
   const [compareSymbol, setCompareSymbol] = useState<string>('');
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [rightPanelOpen, setRightPanelOpen] = useState(externalRightPanelOpen ?? true);
   const [objectTreeOpen, setObjectTreeOpen] = useState(true);
-  const [rightPanelTab, setRightPanelTab] = useState<'market' | 'objects'>('market');
+  const [rightPanelTab, setRightPanelTab] = useState<'market' | 'objects'>(
+    externalRightPanelTab ?? 'market'
+  );
+
+  // Sync when the external RightWorkspaceDock toggles Watchlist or Object Tree
+  useEffect(() => {
+    if (typeof externalRightPanelOpen === 'boolean') {
+      setRightPanelOpen(externalRightPanelOpen);
+    }
+  }, [externalRightPanelOpen]);
+
+  useEffect(() => {
+    if (externalRightPanelTab) {
+      setRightPanelTab(externalRightPanelTab);
+    }
+  }, [externalRightPanelTab]);
+
+  useEffect(() => {
+    onRightPanelStateChange?.(rightPanelOpen, rightPanelTab);
+  }, [rightPanelOpen, rightPanelTab, onRightPanelStateChange]);
   const [activeCommunityIndicators, setActiveCommunityIndicators] = useState<string[]>([]);
   const [customScripts, setCustomScripts] = useState<CustomUserScript[]>(() => loadSavedCustomScripts());
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1367,281 +1447,324 @@ export function ChartWorkspace() {
     };
   }, []);
 
-  // Dispose imperative live store on unmount
+  // Single-source-of-truth helper: synchronizes right-sidebar price & Bid/Ask directly from the
+  // liveSeriesStore tail candle (zero separate currentPrice copy, zero React commits per tick).
+  const syncSidebarPriceDom = useCallback(
+    (price: number | null, bid: number | null, ask: number | null) => {
+      const inst = activeInstrumentRef.current;
+      if (!inst) return;
+      const dec = inst.decimals;
+      const effectivePrice =
+        typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : inst.price;
+      const effectiveBid =
+        typeof bid === 'number' && Number.isFinite(bid) && bid > 0 ? bid : effectivePrice;
+      const effectiveAsk =
+        typeof ask === 'number' && Number.isFinite(ask) && ask > 0 ? ask : effectivePrice;
+
+      if (sidebarPriceRef.current) {
+        sidebarPriceRef.current.textContent = formatPrice(effectivePrice, dec);
+      }
+      if (sidebarBidAskRef.current) {
+        sidebarBidAskRef.current.textContent = `${formatPrice(effectiveBid, dec)} / ${formatPrice(effectiveAsk, dec)}`;
+      }
+      if (sidebarSpreadRef.current) {
+        const diff = Math.max(0, effectiveAsk - effectiveBid);
+        if (diff > 0) {
+          const pipFactor = dec >= 4 ? Math.pow(10, dec - 1) : Math.pow(10, dec);
+          const pips = diff * pipFactor;
+          sidebarSpreadRef.current.textContent =
+            dec >= 3 ? `${pips.toFixed(1)} pips` : formatPrice(diff, dec);
+        } else {
+          sidebarSpreadRef.current.textContent = inst.spread;
+        }
+      }
+    },
+    []
+  );
+
+  // Sync sidebar DOM spans immediately on symbol/instrument changes and on every liveSeriesStore frame
+  useLayoutEffect(() => {
+    const store = liveSeriesStoreRef.current;
+    const quote = store?.getQuoteSnapshot();
+    syncSidebarPriceDom(quote?.price ?? null, quote?.bid ?? null, quote?.ask ?? null);
+  }, [instrument?.symbol, instrument?.decimals, candles, syncSidebarPriceDom]);
+
   useEffect(() => {
     const store = liveSeriesStoreRef.current;
-    return () => {
-      olderHistoryAbortRef.current?.abort();
-      store?.dispose();
-    };
-  }, []);
+    if (!store) return;
+    return store.subscribeFrame((snapshot) => {
+      if (replayPhaseRef.current === 'active') return;
+      if (snapshot.currentPrice !== null) {
+        syncSidebarPriceDom(snapshot.currentPrice, snapshot.bid, snapshot.ask);
+      }
+    });
+  }, [syncSidebarPriceDom]);
 
-  // B1 + B2 + B3 + B4 + B9: Immediate render, LRU cache hydration, AbortController,
-  // latest 500 compact candles, and cold-start "Loading history..." handling
-  useEffect(() => {
-    if (!instrument?.symbol) return;
-    const sym = instrument.symbol;
-    const sessionKey = `${sym}|${timeframe}`;
-    const abortController = new AbortController();
-    let cancelled = false;
-    let paintRafId: number | null = null;
-    let candlesRafId: number | null = null;
-    let coldStartFallbackTimer: number | null = null;
-    const store = liveSeriesStoreRef.current!;
+  // Single ChartContextController owning { symbol, timeframe, requestId }, strict loading -> live
+  // gating, single setData() per switch, and single live tick subscription.
+  const telemetryLoadIdRef = useRef<number | null>(null);
+  const createSessionPrefetcherRef = useRef<
+    ((ctx: ChartContext, initialEndState: HistoryEndState, maxBars: number) => ChartHistoryPrefetcher) | null
+  >(null);
 
-    const telemetryLoadId = chartTelemetry.beginChartLoad(sym, timeframe);
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      paintRafId = window.requestAnimationFrame(() => {
-        if (!cancelled) {
-          chartTelemetry.markFirstCanvasPaint(telemetryLoadId);
-        }
-      });
-    }
-
-    // Abort any in-flight older history prefetcher/request from the previous symbol/timeframe
+  createSessionPrefetcherRef.current = (
+    ctx: ChartContext,
+    initialEndState: HistoryEndState,
+    maxBars: number
+  ) => {
     prefetcherRef.current?.dispose();
-    prefetcherRef.current = null;
-    olderHistoryAbortRef.current?.abort();
-    olderHistoryAbortRef.current = null;
-    historySessionKeyRef.current = sessionKey;
-    fetchingOlderRef.current = false;
-    oldestRequestedBeforeRef.current = null;
-    pendingLiveCandlesRef.current = [];
-    setLoadingOlderHistory(false);
-    setHistoryLimitBars(userMaxHistoryBars);
-    setCandlesError(null);
-    setColdStartPending(false);
-    setActiveRange(null);
-    setHistoryNotice(null);
+    const store = liveSeriesStoreRef.current!;
+    const prefetcher = new ChartHistoryPrefetcher({
+      symbol: ctx.symbol,
+      timeframe: ctx.timeframe,
+      maxHistoryBars: maxBars,
+      pageSize: 500,
+      initialEndState,
+      getCurrentCandles: () => store.getCandles(),
+      fetchPage: ({ symbol: s, timeframe: tf, before, limit, signal }) =>
+        kestrelApi.getCandlesWithMeta(s, tf, {
+          before,
+          limit,
+          format: 'compact',
+          signal,
+        }),
+      onPagePrepended: (olderCandles, nextState, limitBars) => {
+        if (!store.matchesContext(ctx)) return 0;
+        const latestSnapshot = store.getCandles();
+        const merged = mergePrependedCandles(olderCandles, latestSnapshot);
+        if (merged.prependedCount === 0) return 0;
 
-    const createSessionPrefetcher = (initialEndState: HistoryEndState, maxBars: number) => {
-      prefetcherRef.current?.dispose();
-      const prefetcher = new ChartHistoryPrefetcher({
-        symbol: sym,
-        timeframe,
-        maxHistoryBars: maxBars,
-        pageSize: 500,
-        initialEndState,
-        getCurrentCandles: () => liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current,
-        fetchPage: ({ symbol: s, timeframe: tf, before, limit, signal }) =>
-          kestrelApi.getCandlesWithMeta(s, tf, {
-            before,
-            limit,
-            format: 'compact',
-            signal,
-          }),
-        onPagePrepended: (olderCandles, nextState, limitBars) => {
-          if (cancelled || historySessionKeyRef.current !== sessionKey) return 0;
-          const latestSnapshot = liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current;
-          const merged = mergePrependedCandles(olderCandles, latestSnapshot);
-          if (merged.prependedCount === 0) return 0;
+        const capped =
+          merged.candles.length > limitBars
+            ? merged.candles.slice(merged.candles.length - limitBars)
+            : merged.candles;
+        const effectiveShift = capped.length - latestSnapshot.length;
 
-          const capped =
-            merged.candles.length > limitBars
-              ? merged.candles.slice(merged.candles.length - limitBars)
-              : merged.candles;
-          const effectiveShift = capped.length - latestSnapshot.length;
+        if (!store.prependHistory(capped, ctx)) return 0;
+        candlesRef.current = store.getCandles();
+        setCandles(capped);
 
-          liveSeriesStoreRef.current?.replaceSeries(capped, 'prepend');
-          candlesRef.current = liveSeriesStoreRef.current?.getCandles() ?? capped;
-          setCandles(capped);
+        const more = nextState === 'more' || nextState === 'backfill_pending';
+        hasMoreHistoryRef.current = more;
+        historyEndStateRef.current = nextState;
+        chartCandleCache.syncCandles(ctx.symbol, ctx.timeframe, capped, more, nextState);
 
-          const more = nextState === 'more' || nextState === 'backfill_pending';
-          hasMoreHistoryRef.current = more;
-          historyEndStateRef.current = nextState;
-          chartCandleCache.syncCandles(sym, timeframe, capped, more, nextState);
-
-          if (effectiveShift > 0) {
-            commitDrawings(
-              (prev) =>
-                prev.map((d) => {
-                  if (d.symbol !== sym) return d;
-                  return {
-                    ...d,
-                    points: d.points.map((p) => ({ ...p, index: p.index + effectiveShift })),
-                    positionData: d.positionData
-                      ? {
-                          ...d.positionData,
-                          startIndex: d.positionData.startIndex + effectiveShift,
-                          endIndex: d.positionData.endIndex + effectiveShift,
-                        }
-                      : undefined,
-                  };
-                }),
-              false
-            );
-          }
-          return Math.max(0, effectiveShift);
-        },
-        onStateChange: ({ loading, endState, limitBars }) => {
-          if (cancelled || historySessionKeyRef.current !== sessionKey) return;
-          fetchingOlderRef.current = loading;
-          setLoadingOlderHistory(loading);
-          historyEndStateRef.current = endState;
-          setHistoryEndState(endState);
-          setHistoryLimitBars(limitBars);
-          const more = endState === 'more' || endState === 'backfill_pending';
-          hasMoreHistoryRef.current = more;
-          setHasMoreHistory(more);
-          chartCandleCache.syncCandles(
-            sym,
-            timeframe,
-            liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current,
-            more,
-            endState
+        if (effectiveShift > 0) {
+          commitDrawings(
+            (prev) =>
+              prev.map((d) => {
+                if (d.symbol !== ctx.symbol) return d;
+                return {
+                  ...d,
+                  points: d.points.map((p) => ({ ...p, index: p.index + effectiveShift })),
+                  positionData: d.positionData
+                    ? {
+                        ...d.positionData,
+                        startIndex: d.positionData.startIndex + effectiveShift,
+                        endIndex: d.positionData.endIndex + effectiveShift,
+                      }
+                    : undefined,
+                };
+              }),
+            false
           );
-        },
-      });
-      prefetcherRef.current = prefetcher;
-      return prefetcher;
-    };
+        }
+        return Math.max(0, effectiveShift);
+      },
+      onStateChange: ({ loading, endState, limitBars }) => {
+        if (!store.matchesContext(ctx)) return;
+        fetchingOlderRef.current = loading;
+        setLoadingOlderHistory(loading);
+        historyEndStateRef.current = endState;
+        setHistoryEndState(endState);
+        setHistoryLimitBars(limitBars);
+        const more = endState === 'more' || endState === 'backfill_pending';
+        hasMoreHistoryRef.current = more;
+        setHasMoreHistory(more);
+        chartCandleCache.syncCandles(ctx.symbol, ctx.timeframe, store.getCandles(), more, endState);
+      },
+    });
+    prefetcherRef.current = prefetcher;
+    return prefetcher;
+  };
 
-    // B3: Instant frame-1 hydration from bounded in-memory (symbol, timeframe) LRU cache
-    const cached = chartCandleCache.get(sym, timeframe);
-    const hasCachedCandles = Boolean(cached && cached.candles.length > 0);
-    if (hasCachedCandles && cached) {
-      hydratedSessionKeyRef.current = sessionKey;
-      store.replaceSeries(cached.candles, 'replace');
-      setCandles(cached.candles);
-      candlesRef.current = store.getCandles();
-      setCandlesLoading(false);
-      setCandlesStale(cached.stale);
-      const cachedEndState: HistoryEndState =
-        cached.candles.length >= userMaxHistoryBars
-          ? 'plan_limit'
-          : cached.historyEndState ?? (cached.hasMoreHistory ? 'more' : 'exhausted');
-      hasMoreHistoryRef.current = cachedEndState === 'more' || cachedEndState === 'backfill_pending';
-      historyEndStateRef.current = cachedEndState;
-      setHasMoreHistory(hasMoreHistoryRef.current);
-      setHistoryEndState(cachedEndState);
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        candlesRafId = window.requestAnimationFrame(() => {
-          if (!cancelled) {
-            chartTelemetry.markFirstCandlesDrawn(telemetryLoadId);
+  useEffect(() => {
+    const store = liveSeriesStoreRef.current!;
+    const unsubscribeStructural = store.subscribeStructural((nextCandles, reason) => {
+      const ctx = store.getContext();
+      if (!ctx) return;
+      candlesRef.current = nextCandles;
+      if (reason === 'rollover') {
+        const snapshot = nextCandles.slice();
+        setCandles(snapshot);
+        chartCandleCache.syncCandles(ctx.symbol, ctx.timeframe, snapshot, hasMoreHistoryRef.current);
+      }
+    });
+
+    const controller = new ChartContextController({
+      store,
+      fetchHistory: (ctx, signal) =>
+        kestrelApi.getCandlesWithMeta(ctx.symbol, ctx.timeframe, {
+          limit: 500,
+          format: 'compact',
+          signal,
+        }),
+      subscribeTicks: (symbol, listener) => subscribeTickStream(symbol, listener),
+      subscribeBackfillRefresh: (symbol, tf, listener) =>
+        subscribeCandleRefresh(symbol, tf, listener),
+      onStopExtraResources: () => {
+        prefetcherRef.current?.dispose();
+        prefetcherRef.current = null;
+        olderHistoryAbortRef.current?.abort();
+        olderHistoryAbortRef.current = null;
+        fetchingOlderRef.current = false;
+        oldestRequestedBeforeRef.current = null;
+      },
+      onSwitchStarted: (ctx) => {
+        const maxBars = userMaxHistoryBarsRef.current;
+        historySessionKeyRef.current = `${ctx.symbol}|${ctx.timeframe}|${ctx.requestId}`;
+        candlesRef.current = [];
+        setCandles([]);
+        setCandlesLoading(true);
+        setCandlesStale(false);
+        setLoadingOlderHistory(false);
+        setHistoryLimitBars(maxBars);
+        setCandlesError(null);
+        setColdStartPending(false);
+        setActiveRange(null);
+        setHistoryNotice(null);
+        hasMoreHistoryRef.current = true;
+        historyEndStateRef.current = 'more';
+        setHasMoreHistory(true);
+        setHistoryEndState('more');
+
+        const loadId = chartTelemetry.beginChartLoad(ctx.symbol, ctx.timeframe);
+        telemetryLoadIdRef.current = loadId;
+        controller.registerRaf(() => {
+          if (store.matchesContext(ctx)) {
+            chartTelemetry.markFirstCanvasPaint(loadId);
           }
         });
-      }
-    } else {
-      hydratedSessionKeyRef.current = '';
-      store.replaceSeries([], 'replace');
-      setCandles([]);
-      candlesRef.current = [];
-      setCandlesLoading(true);
-      setCandlesStale(false);
-      hasMoreHistoryRef.current = true;
-      historyEndStateRef.current = 'more';
-      setHasMoreHistory(true);
-      setHistoryEndState('more');
-    }
-
-    kestrelApi
-      .getCandlesWithMeta(sym, timeframe, {
-        limit: 500,
-        format: 'compact',
-        signal: abortController.signal,
-      })
-      .then((res) => {
-        if (cancelled) return;
-        const effectiveLimitBars =
+      },
+      resolveInitialSeries: (ctx, res) => {
+        const maxBars =
           typeof res.historyLimitBars === 'number' && res.historyLimitBars > 0
             ? res.historyLimitBars
-            : userMaxHistoryBars;
-        setHistoryLimitBars(effectiveLimitBars);
-
-        // Preserve previously prefetched older pages when refreshing the latest 500-bar tail
-        let mergedSeries = hasCachedCandles && cached
-          ? mergeLatestWindowWithCached(res.candles, cached.candles, effectiveLimitBars)
-          : res.candles;
-        if (pendingLiveCandlesRef.current.length > 0) {
-          for (const item of pendingLiveCandlesRef.current) {
-            mergedSeries = applyLiveCandleUpdate(mergedSeries, item.candle, {
-              closed: item.closed,
-            });
+            : userMaxHistoryBarsRef.current;
+        const cached = chartCandleCache.get(ctx.symbol, ctx.timeframe);
+        let usableCached: Candle[] | null = null;
+        if (cached && cached.candles.length > 0) {
+          const cachedDegraded =
+            cached.stale || computeFlatCandleRatio(cached.candles, 100) > 0.02;
+          if (cachedDegraded) {
+            chartCandleCache.invalidate(ctx.symbol, ctx.timeframe);
+          } else {
+            usableCached = cached.candles;
           }
-          pendingLiveCandlesRef.current = [];
         }
+        const mergedSeries = usableCached
+          ? mergeLatestWindowWithCached(res.candles, usableCached, maxBars)
+          : res.candles;
+        const inst = activeInstrumentRef.current;
+        const quoteHint =
+          inst && inst.symbol === ctx.symbol
+            ? { bid: inst.bid, ask: inst.ask }
+            : undefined;
+        return { candles: mergedSeries, quoteHint };
+      },
+      onHistoryApplied: (ctx, appliedSeries, res) => {
+        const maxBars =
+          typeof res.historyLimitBars === 'number' && res.historyLimitBars > 0
+            ? res.historyLimitBars
+            : userMaxHistoryBarsRef.current;
+        setHistoryLimitBars(maxBars);
 
-        hydratedSessionKeyRef.current = sessionKey;
         const isColdStart =
-          mergedSeries.length === 0 &&
+          appliedSeries.length === 0 &&
           (res.backfillStatus === 'PENDING' || res.backfillStatus === 'REFRESHING');
 
+        const cached = chartCandleCache.get(ctx.symbol, ctx.timeframe);
         let initialEndState: HistoryEndState = 'more';
-        if (res.historyLimitReached || mergedSeries.length >= effectiveLimitBars) {
+        if (res.historyLimitReached || appliedSeries.length >= maxBars) {
           initialEndState = 'plan_limit';
-        } else if (mergedSeries.length === 0) {
+        } else if (appliedSeries.length === 0) {
           initialEndState = isColdStart ? 'backfill_pending' : 'exhausted';
-        } else if (cached && cached.candles.length >= mergedSeries.length && cached.historyEndState !== 'more') {
+        } else if (
+          cached &&
+          cached.candles.length >= appliedSeries.length &&
+          cached.historyEndState !== 'more'
+        ) {
           initialEndState = cached.historyEndState;
         }
         const more = initialEndState === 'more' || initialEndState === 'backfill_pending';
 
-        if (mergedSeries.length > 0) {
-          chartCandleCache.set(sym, timeframe, mergedSeries, {
+        const seriesIsDegraded =
+          res.stale || computeFlatCandleRatio(appliedSeries, 100) > 0.05;
+        if (appliedSeries.length > 0 && !seriesIsDegraded) {
+          chartCandleCache.set(ctx.symbol, ctx.timeframe, appliedSeries, {
             stale: res.stale,
             dataSource: res.dataSource,
             hasMoreHistory: more,
             historyEndState: initialEndState,
           });
+        } else if (seriesIsDegraded) {
+          chartCandleCache.invalidate(ctx.symbol, ctx.timeframe);
         }
 
-        store.replaceSeries(mergedSeries, 'replace');
-        setCandles(mergedSeries);
-        candlesRef.current = store.getCandles();
+        candlesRef.current = appliedSeries;
+        setCandles(appliedSeries);
+        setCandlesLoading(false);
         setColdStartPending(isColdStart);
         hasMoreHistoryRef.current = more;
         historyEndStateRef.current = initialEndState;
         setHasMoreHistory(more);
         setHistoryEndState(initialEndState);
 
-        const prefetcher = createSessionPrefetcher(initialEndState, effectiveLimitBars);
-
-        const triggerPostFirstPaintPrefetch = () => {
-          if (cancelled || replayPhaseRef.current !== 'off') return;
-          if (mergedSeries.length > 0 && initialEndState === 'more') {
+        const prefetcher = createSessionPrefetcherRef.current?.(ctx, initialEndState, maxBars);
+        const loadId = telemetryLoadIdRef.current;
+        controller.registerRaf(() => {
+          if (!store.matchesContext(ctx)) return;
+          if (loadId !== null && appliedSeries.length > 0) {
+            chartTelemetry.markFirstCandlesDrawn(loadId);
+          }
+          if (
+            prefetcher &&
+            replayPhaseRef.current === 'off' &&
+            appliedSeries.length > 0 &&
+            initialEndState === 'more'
+          ) {
             prefetcher.startBackgroundPrefetch();
           }
-        };
+        });
 
-        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-          candlesRafId = window.requestAnimationFrame(() => {
-            if (!cancelled) {
-              if (!hasCachedCandles && mergedSeries.length > 0) {
-                chartTelemetry.markFirstCandlesDrawn(telemetryLoadId);
-              }
-              triggerPostFirstPaintPrefetch();
-            }
-          });
-        } else {
-          triggerPostFirstPaintPrefetch();
-        }
-
-        // B4: Cold-start fallback timer in case candles_refreshed occurred during a brief WS reconnect
-        if (isColdStart && typeof window !== 'undefined') {
-          coldStartFallbackTimer = window.setTimeout(() => {
-            if (!cancelled) {
+        // Cold-start fallback timer (automatically cleared on next switchContext)
+        if (isColdStart) {
+          controller.registerTimeout(() => {
+            if (store.matchesContext(ctx)) {
               setCandlesRetrySeq((s) => s + 1);
             }
           }, 8000);
         }
 
-        // B9: Closed/cached markets use the calm neutral badge in the legend, never an error banner
-        const latestBar = mergedSeries.length > 0 ? mergedSeries[mergedSeries.length - 1] : null;
+        const latestBar = appliedSeries.length > 0 ? appliedSeries[appliedSeries.length - 1] : null;
         const isStaleSeries =
           res.stale || Boolean(latestBar?.dataSource?.toLowerCase().includes('stale'));
         setCandlesStale(isStaleSeries);
-        const freshness = resolveMarketFreshness({
-          instrumentStatus: instrument.status,
-          category: instrument.category,
-          candlesStale: isStaleSeries,
-          latestCandleTimeSec: latestBar?.time ?? null,
-          lastUpdatedAtIso: instrument.lastUpdatedAt,
-        });
-        if (!isColdStart && !freshness.showNeutralLabel) {
-          setHistoryNotice(null);
+        const inst = activeInstrumentRef.current;
+        if (inst) {
+          const freshness = resolveMarketFreshness({
+            instrumentStatus: inst.status,
+            category: inst.category,
+            candlesStale: isStaleSeries,
+            latestCandleTimeSec: latestBar?.time ?? null,
+            lastUpdatedAtIso: inst.lastUpdatedAt,
+          });
+          if (!isColdStart && !freshness.showNeutralLabel) {
+            setHistoryNotice(null);
+          }
         }
 
-        if (pendingRestoreRangeRef.current && pendingRestoreRangeRef.current.symbol === sym) {
+        if (pendingRestoreRangeRef.current && pendingRestoreRangeRef.current.symbol === ctx.symbol) {
           const r = pendingRestoreRangeRef.current.range;
           pendingRestoreRangeRef.current = null;
           setNavCommand((prev) => ({
@@ -1652,106 +1775,47 @@ export function ChartWorkspace() {
             fromTime: r.fromTime ?? null,
           }));
         }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        // B3: Silently ignore intentional AbortController cancellations on fast symbol/timeframe switch
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
+      },
+      onHistoryError: (ctx, err) => {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : `Unable to load ${ctx.symbol} (${ctx.timeframe}) candles right now. Please retry shortly.`;
+        setCandles([]);
+        setCandlesLoading(false);
+        setCandlesError(message);
+      },
+      onLiveTickApplied: () => {
+        setCandlesStale((prev) => (prev ? false : prev));
+        setColdStartPending((prev) => (prev ? false : prev));
+      },
+      onBackfillRefreshed: (ctx) => {
+        const currentBars = store.getCandles();
+        if (currentBars.length === 0) {
+          chartTelemetry.recordColdStartResolved(ctx.symbol, ctx.timeframe);
+          chartCandleCache.invalidate(ctx.symbol, ctx.timeframe);
+          setCandlesRetrySeq((s) => s + 1);
+        } else {
+          prefetcherRef.current?.notifyServerBackfillRefreshed();
         }
-        if (!hasCachedCandles) {
-          const message =
-            err instanceof Error && err.message
-              ? err.message
-              : `Unable to load ${sym} (${timeframe}) candles right now. Please retry shortly.`;
-          store.replaceSeries([], 'replace');
-          setCandles([]);
-          setCandlesError(message);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setCandlesLoading(false);
-        }
-      });
+      },
+    });
+
+    contextControllerRef.current = controller;
 
     return () => {
-      cancelled = true;
-      abortController.abort();
-      prefetcherRef.current?.dispose();
-      prefetcherRef.current = null;
-      if (paintRafId !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(paintRafId);
-      }
-      if (candlesRafId !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(candlesRafId);
-      }
-      if (coldStartFallbackTimer !== null && typeof window !== 'undefined') {
-        window.clearTimeout(coldStartFallbackTimer);
-      }
+      unsubscribeStructural();
+      controller.dispose();
+      contextControllerRef.current = null;
+      store.dispose();
     };
-  }, [instrument?.symbol, timeframe, candlesRetrySeq, userMaxHistoryBars]);
+  }, [subscribeTickStream, subscribeCandleRefresh]);
 
-  // B5 + B8: Active-only WebSocket candle & tick subscriptions routed through the imperative
-  // rAF-batched ChartLiveSeriesStore (ZERO setCandles per tick; React syncs only on bar rollover)
+  // Single trigger calling switchContext(symbol, timeframe) on any symbol/timeframe change or cold-start retry
   useEffect(() => {
     if (!instrument?.symbol) return;
-    let disposed = false;
-    const sym = instrument.symbol;
-    const sessionKey = `${sym}|${timeframe}`;
-    const store = liveSeriesStoreRef.current!;
-
-    const unsubscribeStructural = store.subscribeStructural((nextCandles, reason) => {
-      if (disposed || historySessionKeyRef.current !== sessionKey) return;
-      candlesRef.current = nextCandles;
-      if (reason === 'rollover') {
-        // Rare structural rollover (new bar formed): sync React state & cache snapshot
-        const snapshot = nextCandles.slice();
-        setCandles(snapshot);
-        chartCandleCache.syncCandles(sym, timeframe, snapshot, hasMoreHistoryRef.current);
-      }
-    });
-
-    const unsubscribeCandles = subscribeCandleStream(sym, timeframe, (incoming, meta) => {
-      if (disposed) return;
-      if (hydratedSessionKeyRef.current !== sessionKey) {
-        pendingLiveCandlesRef.current.push({ candle: incoming, closed: meta?.closed });
-        return;
-      }
-      setCandlesStale((prev) => (prev ? false : prev));
-      setColdStartPending((prev) => (prev ? false : prev));
-      store.applyCandle(incoming, { closed: meta?.closed });
-      chartCandleCache.syncCandles(sym, timeframe, store.getCandles(), hasMoreHistoryRef.current);
-    });
-
-    const unsubscribeBackfillRefresh = subscribeCandleRefresh(sym, timeframe, () => {
-      if (disposed) return;
-      const currentBars = store.getCandles();
-      if (currentBars.length === 0) {
-        chartTelemetry.recordColdStartResolved(sym, timeframe);
-        chartCandleCache.invalidate(sym, timeframe);
-        setCandlesRetrySeq((s) => s + 1);
-      } else {
-        // Deep history page landed in DB — resume older-history prefetcher without flashing chart
-        prefetcherRef.current?.notifyServerBackfillRefreshed();
-      }
-    });
-
-    const unsubscribeTicks = subscribeTickStream(sym, (tick) => {
-      if (disposed || hydratedSessionKeyRef.current !== sessionKey) return;
-      if (tick.tickType === 'QUOTE') return;
-      setCandlesStale((prev) => (prev ? false : prev));
-      store.applyTick(tick, timeframe);
-    });
-
-    return () => {
-      disposed = true;
-      unsubscribeStructural();
-      unsubscribeCandles();
-      unsubscribeBackfillRefresh();
-      unsubscribeTicks();
-    };
-  }, [instrument?.symbol, timeframe, subscribeCandleStream, subscribeCandleRefresh, subscribeTickStream]);
+    void contextControllerRef.current?.switchContext(instrument.symbol, timeframe);
+  }, [instrument?.symbol, timeframe, candlesRetrySeq, userMaxHistoryBars]);
 
   const drawingsHydratedKeyRef = useRef<string>('');
 
@@ -2648,6 +2712,8 @@ export function ChartWorkspace() {
       setHistoryNotice(null);
       const fromSec = computeRangeFromEpoch(preset);
       const limit = estimateCandleLimitForRange(preset, timeframe);
+      const store = liveSeriesStoreRef.current;
+      const activeCtx = store?.getContext() ?? null;
       setCandlesLoading(true);
       try {
         const series = await kestrelApi.getCandles(instrument.symbol, timeframe, {
@@ -2655,8 +2721,14 @@ export function ChartWorkspace() {
           limit,
           format: 'compact',
         });
+        if (activeCtx && store && !store.matchesContext(activeCtx)) {
+          return;
+        }
         if (series.length > 0) {
-          liveSeriesStoreRef.current?.replaceSeries(series, 'replace');
+          store?.setData(series, activeCtx ?? undefined, {
+            bid: instrument.bid,
+            ask: instrument.ask,
+          });
           setCandles(series);
           chartCandleCache.set(instrument.symbol, timeframe, series, { hasMoreHistory: true });
           const coverage = checkHistoryCoverage(preset, fromSec, series, timeframe);
@@ -2704,6 +2776,8 @@ export function ChartWorkspace() {
         return;
       }
 
+      const store = liveSeriesStoreRef.current;
+      const activeCtx = store?.getContext() ?? null;
       setCandlesLoading(true);
       try {
         const tfSec = getTimeframeSeconds(timeframe);
@@ -2712,8 +2786,14 @@ export function ChartWorkspace() {
           limit: 500,
           format: 'compact',
         });
+        if (activeCtx && store && !store.matchesContext(activeCtx)) {
+          return;
+        }
         if (series.length > 0) {
-          liveSeriesStoreRef.current?.replaceSeries(series, 'replace');
+          store?.setData(series, activeCtx ?? undefined, {
+            bid: instrument.bid,
+            ask: instrument.ask,
+          });
           setCandles(series);
           const firstTime = series[0].time;
           if (firstTime > epochSeconds + tfSec * 3) {
@@ -2864,7 +2944,9 @@ export function ChartWorkspace() {
     if (earliestTime <= 0 || oldestRequestedBeforeRef.current === earliestTime) return;
 
     const sym = instrument.symbol;
-    const sessionKey = `${sym}|${timeframe}`;
+    const store = liveSeriesStoreRef.current;
+    const activeCtx = store?.getContext() ?? null;
+    if (!activeCtx || !store) return;
     olderHistoryAbortRef.current?.abort();
     const controller = new AbortController();
     olderHistoryAbortRef.current = controller;
@@ -2880,7 +2962,7 @@ export function ChartWorkspace() {
         format: 'compact',
         signal: controller.signal,
       });
-      if (historySessionKeyRef.current !== sessionKey || controller.signal.aborted) return;
+      if (!store.matchesContext(activeCtx) || controller.signal.aborted) return;
 
       const older = res.candles;
       const effectiveLimitBars = res.historyLimitBars ?? userMaxHistoryBars;
@@ -2890,7 +2972,7 @@ export function ChartWorkspace() {
         res.rawBackfillStatus === 'PARTIAL' ||
         res.rawBackfillStatus === 'REFRESHING';
 
-      const latestSnapshot = liveSeriesStoreRef.current?.getCandles() ?? candlesRef.current;
+      const latestSnapshot = store.getCandles();
       const merged = mergePrependedCandles(older, latestSnapshot);
       if (merged.prependedCount === 0) {
         const nextEnd: HistoryEndState = res.historyLimitReached
@@ -2909,8 +2991,8 @@ export function ChartWorkspace() {
         merged.candles.length > effectiveLimitBars
           ? merged.candles.slice(merged.candles.length - effectiveLimitBars)
           : merged.candles;
-      liveSeriesStoreRef.current?.replaceSeries(capped, 'prepend');
-      candlesRef.current = liveSeriesStoreRef.current?.getCandles() ?? capped;
+      if (!store.prependHistory(capped, activeCtx)) return;
+      candlesRef.current = store.getCandles();
       setCandles(capped);
 
       const nextEnd: HistoryEndState =
@@ -2961,7 +3043,7 @@ export function ChartWorkspace() {
       if (olderHistoryAbortRef.current === controller) {
         olderHistoryAbortRef.current = null;
       }
-      if (historySessionKeyRef.current === sessionKey) {
+      if (store.matchesContext(activeCtx)) {
         fetchingOlderRef.current = false;
         setLoadingOlderHistory(false);
       }
@@ -3157,6 +3239,10 @@ export function ChartWorkspace() {
     [drawings, instrument]
   );
 
+  useEffect(() => {
+    onDrawingCountChange?.(activeDrawings.length);
+  }, [activeDrawings.length, onDrawingCountChange]);
+
   const selectedDrawing = useMemo(
     () => activeDrawings.find((d) => d.id === selectedDrawingId) ?? null,
     [activeDrawings, selectedDrawingId]
@@ -3293,28 +3379,183 @@ export function ChartWorkspace() {
     <div
       ref={workspaceRef}
       className={`flex flex-col bg-[var(--bg-canvas)] ${
-        isFullscreen ? 'fixed inset-0 z-50 h-screen' : 'h-[calc(100vh-48px)]'
+        isFullscreen ? 'fixed inset-0 z-50 h-screen' : 'h-full'
       } overflow-hidden`}
     >
-      {/* TOP CHART TOOLBAR (Symbol, Timeframe, Chart Type, Indicators, Compare, Alert, Undo/Redo, Layout/Save, Settings, Fullscreen, PNG Download) */}
-      <div className="h-11 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR */}
+      <div className="h-11 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1.5 z-30">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+          {/* TradingView-Style Top-Left User Avatar & Account Menu */}
+          <div className="relative shrink-0" ref={accountMenuRef}>
+            <button
+              type="button"
+              onClick={() => setAccountMenuOpen((o) => !o)}
+              aria-label="Account and workspace menu"
+              className="relative h-8 w-8 rounded-full flex items-center justify-center hover:ring-2 hover:ring-[#2962FF]/60 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            >
+              <UserAvatar
+                userId={authUser?.id}
+                fullName={settings.fullName || authUser?.fullName}
+                email={settings.email || authUser?.email}
+                avatarUrl={authUser?.avatarUrl}
+                avatarVersion={authUser?.avatarVersion}
+                size="xs"
+              />
+              {unreadNotifications > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#F23645] text-white text-[8.5px] font-mono font-bold flex items-center justify-center leading-none">
+                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                </span>
+              )}
+            </button>
+
+            {accountMenuOpen && (
+              <div className="fixed left-2 top-12 w-64 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg shadow-2xl z-[60] overflow-hidden">
+                <div className="px-3.5 py-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5 bg-[var(--bg-canvas)]/50">
+                  <UserAvatar
+                    userId={authUser?.id}
+                    fullName={settings.fullName || authUser?.fullName}
+                    email={settings.email || authUser?.email}
+                    avatarUrl={authUser?.avatarUrl}
+                    avatarVersion={authUser?.avatarVersion}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                      {settings.fullName || authUser?.fullName}
+                    </p>
+                    <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                      {settings.email || authUser?.email}
+                    </p>
+                  </div>
+                </div>
+                <div className="p-1.5 space-y-0.5">
+                  {settings.notifySound && audioUnlockState === 'locked' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void unlockAlertAudio();
+                        setAccountMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-[#F0B90B] hover:bg-[#F0B90B]/15 rounded cursor-pointer"
+                    >
+                      <VolumeX className="w-3.5 h-3.5" />
+                      <span>Enable alert sound</span>
+                    </button>
+                  )}
+                  {isAdminUser(authUser) && onOpenAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenAdmin();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-[#D8B4FE] hover:bg-[#AB47BC]/15 rounded cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-[#AB47BC]" />
+                      <span>Admin Portal</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setActiveScreen('overview');
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
+                  >
+                    <TrendingUp className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    <span>Overview Dashboard</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setActiveScreen('portfolio');
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
+                  >
+                    <TrendingUp className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    <span>Portfolio Analytics</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setActiveScreen('settings');
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    <span>Account & Alert Settings</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleTheme();
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      {theme === 'dark' ? (
+                        <Sun className="w-3.5 h-3.5 text-[#F0B90B]" />
+                      ) : (
+                        <Moon className="w-3.5 h-3.5 text-[#2962FF]" />
+                      )}
+                      <span>{theme === 'dark' ? 'Light Theme' : 'Dark Theme'}</span>
+                    </span>
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      logout();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[#F23645] hover:bg-[#F23645]/10 rounded cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
+
           {/* Symbol Search */}
           <button
             type="button"
             onClick={() => setIsSearchModalOpen(true)}
-            title="Search symbol (⌘K)"
-            className="h-8 px-2 flex items-center gap-2 bg-[var(--bg-canvas)] hover:bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded text-xs font-semibold text-[var(--text-primary)] cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            aria-label="Search symbol"
+            className="h-8 px-2 flex items-center gap-1.5 bg-[var(--bg-canvas)] hover:bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded text-xs font-semibold text-[var(--text-primary)] cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={22} />
-            <span className="font-mono">{instrument.symbol}</span>
-            <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-[var(--bg-panel)] text-[10px] font-medium text-[var(--text-secondary)]">
+            <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={20} />
+            <span className="font-mono font-bold">{instrument.symbol}</span>
+            <span className="hidden 2xl:inline px-1.5 py-0.5 rounded bg-[var(--bg-panel)] text-[10px] font-medium text-[var(--text-secondary)]">
               {getInstrumentServerName(instrument)}
             </span>
-            <Search className="w-3 h-3 text-[var(--text-muted)]" />
+            <Search className="w-3.5 h-3.5 text-[var(--text-primary)] opacity-80" />
           </button>
 
-          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5" />
+          {/* Compare (+) */}
+          <button
+            type="button"
+            onClick={() => setCompareModalOpen(true)}
+            aria-label="Compare symbol"
+            className={`h-8 px-2 flex items-center gap-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+              compareInstrument
+                ? 'bg-[#F0B90B]/15 text-[#F0B90B]'
+                : 'text-[#1E293B] dark:text-[#E2E8F0] hover:bg-black/8 dark:hover:bg-white/10'
+            }`}
+          >
+            <GitCompare className="w-[17px] h-[17px]" />
+            {compareInstrument && (
+              <span className="hidden xl:inline">vs {compareInstrument.symbol}</span>
+            )}
+          </button>
+
+          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
 
           {/* Timeframe Selector: Favorite Quick Buttons + Grouped Dropdown */}
           <TimeframeSelector
@@ -3324,16 +3565,16 @@ export function ChartWorkspace() {
             onToggleFavorite={handleToggleFavoriteTimeframe}
           />
 
-          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5" />
+          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
 
           {/* Chart Type */}
-          <div className="flex items-center gap-1">
-            <CandlestickChart className="w-4 h-4 text-[var(--text-secondary)] hidden sm:block" />
+          <div className="flex items-center gap-0.5 shrink-0">
+            <CandlestickChart className="w-[17px] h-[17px] text-[#1E293B] dark:text-[#E2E8F0] hidden sm:block" />
             <select
               aria-label="Chart Style"
               value={chartStyle}
               onChange={(e) => setChartStyle(e.target.value as ChartStyle)}
-              className="h-8 px-1.5 text-xs bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] cursor-pointer"
+              className="h-8 px-1 text-xs font-medium bg-transparent text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] cursor-pointer"
             >
               <option value="candles" className="bg-[var(--bg-surface)]">Candles</option>
               <option value="hollow" className="bg-[var(--bg-surface)]">Hollow Candles</option>
@@ -3343,46 +3584,33 @@ export function ChartWorkspace() {
             </select>
           </div>
 
-          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5" />
+          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
 
           {/* Indicators */}
           <button
             type="button"
             onClick={() => setIndicatorsModalOpen(true)}
-            className="h-8 px-2.5 flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-panel)] rounded transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            aria-label="Indicators, Metrics and Strategies"
+            className="h-8 px-2 flex items-center gap-1.5 text-xs font-medium text-[#1E293B] dark:text-[#F1F5F9] hover:bg-black/8 dark:hover:bg-white/10 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <Activity className="w-4 h-4 text-[#2962FF]" />
-            <span>Indicators</span>
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-              ({enabledIndicators.length})
-            </span>
-          </button>
-
-          {/* Compare */}
-          <button
-            type="button"
-            onClick={() => setCompareModalOpen(true)}
-            className={`h-8 px-2.5 flex items-center gap-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
-              compareInstrument
-                ? 'bg-[#F0B90B]/15 text-[#F0B90B]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
-            }`}
-          >
-            <GitCompare className="w-4 h-4" />
-            <span className="hidden sm:inline">
-              {compareInstrument ? `vs ${compareInstrument.symbol}` : 'Compare'}
-            </span>
+            <Activity className="w-[17px] h-[17px] text-[#3B82F6]" />
+            <span className="hidden md:inline">Indicators</span>
+            {enabledIndicators.length > 0 && (
+              <span className="font-mono text-[10.5px] px-1 rounded bg-[#2962FF]/20 text-[#60A5FA]">
+                {enabledIndicators.length}
+              </span>
+            )}
           </button>
 
           {/* Alert */}
           <button
             type="button"
             onClick={() => openCreateAlertModal(instrument.symbol)}
-            title="Create Alert (Alt+A)"
-            className="h-8 px-2.5 flex items-center gap-1.5 rounded text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            aria-label="Create Alert"
+            className="h-8 px-2 flex items-center gap-1.5 rounded text-xs font-medium text-[#1E293B] dark:text-[#F1F5F9] hover:bg-black/8 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <BellPlus className="w-4 h-4" />
-            <span className="hidden sm:inline">Alert</span>
+            <BellPlus className="w-[17px] h-[17px]" />
+            <span className="hidden lg:inline">Alert</span>
           </button>
 
           {/* Bar Replay */}
@@ -3390,59 +3618,69 @@ export function ChartWorkspace() {
             type="button"
             onClick={handleToggleReplay}
             disabled={candles.length < 2 && replay.phase === 'off'}
-            title="Bar replay"
-            className={`h-8 px-2.5 flex items-center gap-1.5 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+            aria-label="Bar Replay"
+            className={`h-8 px-2 flex items-center gap-1.5 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               replay.phase !== 'off'
-                ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                ? 'bg-[#2962FF]/20 text-[#60A5FA]'
+                : 'text-[#1E293B] dark:text-[#F1F5F9] hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
-            <Rewind className="w-4 h-4" />
-            <span className="hidden sm:inline">Replay</span>
+            <Rewind className="w-[17px] h-[17px]" />
+            <span className="hidden lg:inline">Replay</span>
           </button>
 
-          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5" />
+          <div className="h-4 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
 
           {/* Undo & Redo */}
           <button
             type="button"
             onClick={handleUndo}
             disabled={!canUndo}
-            title="Undo (Ctrl+Z)"
             aria-label="Undo"
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] disabled:opacity-30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            className="h-8 w-7 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:bg-black/8 dark:hover:bg-white/10 disabled:opacity-30 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <Undo2 className="w-4 h-4" />
+            <Undo2 className="w-[17px] h-[17px]" />
           </button>
           <button
             type="button"
             onClick={handleRedo}
             disabled={!canRedo}
-            title="Redo (Ctrl+Y)"
             aria-label="Redo"
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] disabled:opacity-30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            className="h-8 w-7 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:bg-black/8 dark:hover:bg-white/10 disabled:opacity-30 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <Redo2 className="w-4 h-4" />
+            <Redo2 className="w-[17px] h-[17px]" />
           </button>
 
           {/* Drawing Templates */}
           <button
             type="button"
             onClick={() => setTemplateModalOpen(true)}
-            title="Manage Drawing Templates"
-            className={`h-8 px-2.5 flex items-center gap-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+            aria-label="Drawing Templates"
+            className={`h-8 px-2 flex items-center gap-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               templateModalOpen
-                ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                ? 'bg-[#2962FF]/20 text-[#60A5FA]'
+                : 'text-[#1E293B] dark:text-[#E2E8F0] hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
-            <Bookmark className="w-3.5 h-3.5 text-[#2962FF]" />
-            <span className="hidden lg:inline">Templates</span>
+            <Bookmark className="w-4 h-4 text-[#3B82F6]" />
+            <span className="hidden 2xl:inline">Templates</span>
           </button>
         </div>
 
-        {/* Right Toolbar Actions: Layout Name + Save + Menu, Settings, Fullscreen, Download Image, Right Panel */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Right Toolbar Actions: Layout Menu, Quick Search, Settings, Fullscreen, Snapshot Camera, Theme, Panel Toggle */}
+        <div className="flex items-center gap-0.5 shrink-0">
+          {settings.notifySound && audioUnlockState === 'locked' && (
+            <button
+              type="button"
+              onClick={() => void unlockAlertAudio()}
+              title="Click to unlock browser alert sound"
+              className="hidden xl:inline-flex items-center gap-1 h-7 px-2 mr-1 rounded border border-[#F0B90B]/40 bg-[#F0B90B]/15 text-[11px] font-medium text-[#F0B90B] hover:bg-[#F0B90B]/25 transition-colors cursor-pointer"
+            >
+              <VolumeX className="w-3.5 h-3.5" />
+              <span>Enable sound</span>
+            </button>
+          )}
+
           <LayoutMenu
             layoutName={layoutName}
             autoSave={layoutAutoSave}
@@ -3465,42 +3703,56 @@ export function ChartWorkspace() {
 
           <button
             type="button"
-            onClick={() => setSettingsModalOpen(true)}
-            title="Chart Settings"
-            aria-label="Chart Settings"
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            onClick={() => setIsSearchModalOpen(true)}
+            aria-label="Quick Search"
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <Settings2 className="w-4 h-4" />
+            <Search className="w-[17px] h-[17px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsModalOpen(true)}
+            aria-label="Chart Settings"
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+          >
+            <Settings2 className="w-[17px] h-[17px]" />
           </button>
 
           <button
             type="button"
             onClick={handleToggleFullscreen}
-            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
             aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullscreen ? <Minimize2 className="w-[17px] h-[17px]" /> : <Maximize2 className="w-[17px] h-[17px]" />}
           </button>
 
           <button
             type="button"
             onClick={handleDownloadChartImage}
-            title="Download Chart Image (PNG)"
             aria-label="Download Chart Image"
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            <Camera className="w-4 h-4" />
+            <Camera className="w-[17px] h-[17px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+          >
+            {theme === 'dark' ? <Sun className="w-[17px] h-[17px]" /> : <Moon className="w-[17px] h-[17px]" />}
           </button>
 
           <button
             type="button"
             onClick={() => setRightPanelOpen((o) => !o)}
-            title={rightPanelOpen ? 'Hide Right Panel' : 'Show Right Panel'}
-            aria-label={rightPanelOpen ? 'Hide Right Panel' : 'Show Right Panel'}
-            className="h-8 w-8 flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+            aria-label={rightPanelOpen ? 'Hide Watchlist Panel' : 'Show Watchlist Panel'}
+            className="h-8 w-8 flex items-center justify-center rounded text-[#1E293B] dark:text-[#E2E8F0] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
           >
-            {rightPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+            {rightPanelOpen ? <PanelRightClose className="w-[17px] h-[17px]" /> : <PanelRightOpen className="w-[17px] h-[17px]" />}
           </button>
         </div>
       </div>
@@ -3718,6 +3970,17 @@ export function ChartWorkspace() {
                 onReplayPick={handleReplayPick}
                 symbolNews={matchedSymbolNews}
                 onOpenAllSymbolNews={handleOpenAllSymbolNews}
+                pineScripts={pineScripts}
+                onTogglePineScript={togglePineScriptVisibility}
+                onRemovePineScript={removePineScript}
+                onOpenPineSettings={(id) => setPineSettingsScriptId(id)}
+                onOpenPineSource={(id) => openPineScriptInEditor(id)}
+                onDuplicatePineScript={duplicatePineScript}
+                onReorderPineScript={reorderPineScript}
+                onOpenObjectTree={() => {
+                  setRightPanelOpen(true);
+                  setRightPanelTab('objects');
+                }}
               />
             </Profiler>
 
@@ -3869,53 +4132,31 @@ export function ChartWorkspace() {
               >
                 <button
                   type="button"
-                  title="Scroll Left"
+                  aria-label="Scroll Left"
                   onClick={() => issueNav('scroll_left')}
                   className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-                <div className="relative group/zoomout">
-                  <button
-                    type="button"
-                    aria-label="Zoom out (Ctrl + Down Arrow)"
-                    onClick={() => issueNav('zoom_out')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <div
-                    role="tooltip"
-                    className="pointer-events-none opacity-0 group-hover/zoomout:opacity-100 group-focus-within/zoomout:opacity-100 transition-opacity duration-100 absolute bottom-[calc(100%+8px)] left-1/2 -translate-x-1/2 px-2.5 py-1 rounded bg-[#1E222D] text-[#F1F5F9] border border-[#363A45] shadow-xl text-[11px] font-medium whitespace-nowrap flex items-center gap-2 z-50"
-                  >
-                    <span>Zoom out</span>
-                    <kbd className="px-1 py-0.2 rounded bg-[#2A2E39] text-[#B2B5BE] font-mono text-[10px]">
-                      Ctrl + ↓
-                    </kbd>
-                  </div>
-                </div>
-                <div className="relative group/zoomin">
-                  <button
-                    type="button"
-                    aria-label="Zoom in (Ctrl + Up Arrow)"
-                    onClick={() => issueNav('zoom_in')}
-                    className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <div
-                    role="tooltip"
-                    className="pointer-events-none opacity-0 group-hover/zoomin:opacity-100 group-focus-within/zoomin:opacity-100 transition-opacity duration-100 absolute bottom-[calc(100%+8px)] left-1/2 -translate-x-1/2 px-2.5 py-1 rounded bg-[#1E222D] text-[#F1F5F9] border border-[#363A45] shadow-xl text-[11px] font-medium whitespace-nowrap flex items-center gap-2 z-50"
-                  >
-                    <span>Zoom in</span>
-                    <kbd className="px-1 py-0.2 rounded bg-[#2A2E39] text-[#B2B5BE] font-mono text-[10px]">
-                      Ctrl + ↑
-                    </kbd>
-                  </div>
-                </div>
                 <button
                   type="button"
-                  title="Scroll Right"
+                  aria-label="Zoom out (Ctrl + Down Arrow)"
+                  onClick={() => issueNav('zoom_out')}
+                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom in (Ctrl + Up Arrow)"
+                  onClick={() => issueNav('zoom_in')}
+                  className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Scroll Right"
                   onClick={() => issueNav('scroll_right')}
                   className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                 >
@@ -3924,7 +4165,7 @@ export function ChartWorkspace() {
                 <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
                 <button
                   type="button"
-                  title="Fit Chart to Screen"
+                  aria-label="Fit Chart to Screen"
                   onClick={() => issueNav('fit')}
                   className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                 >
@@ -3932,7 +4173,7 @@ export function ChartWorkspace() {
                 </button>
                 <button
                   type="button"
-                  title="Reset Chart View"
+                  aria-label="Reset Chart View"
                   onClick={() => issueNav('reset')}
                   className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                 >
@@ -3940,7 +4181,7 @@ export function ChartWorkspace() {
                 </button>
                 <button
                   type="button"
-                  title={`Crosshair Mode: ${crosshairEnabled ? 'ON' : 'OFF'}`}
+                  aria-label={`Crosshair Mode: ${crosshairEnabled ? 'ON' : 'OFF'}`}
                   onClick={() => setCrosshairEnabled((v) => !v)}
                   className={`p-1.5 rounded cursor-pointer ${
                     crosshairEnabled
@@ -4027,6 +4268,10 @@ export function ChartWorkspace() {
                   instrument={instrument}
                   indicators={indicators}
                   onToggleIndicator={toggleIndicator}
+                  pineScripts={pineScripts}
+                  onTogglePineScript={togglePineScriptVisibility}
+                  onOpenPineSettings={(id) => setPineSettingsScriptId(id)}
+                  onRemovePineScript={removePineScript}
                   drawings={activeDrawings}
                   selectedId={selectedDrawingId}
                   currentTimeframe={timeframe}
@@ -4103,9 +4348,10 @@ export function ChartWorkspace() {
                     </div>
 
                     <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5">
-                      <span className="text-[24px] leading-none font-semibold tabular-nums tracking-tight text-[var(--text-primary)]">
-                        {formatPrice(instrument.price, instrument.decimals)}
-                      </span>
+                      <span
+                        ref={sidebarPriceRef}
+                        className="text-[24px] leading-none font-semibold tabular-nums tracking-tight text-[var(--text-primary)]"
+                      />
                       <span className="text-[13px] font-medium tabular-nums">
                         <PriceChangeText
                           value={instrument.change}
@@ -4123,11 +4369,12 @@ export function ChartWorkspace() {
                         <span>H {formatPrice(instrument.high24h, instrument.decimals)}</span>
                       </div>
                       {(() => {
+                        const storePrice = liveSeriesStoreRef.current?.getCurrentPrice() ?? instrument.price;
                         const rangePct = Math.max(
                           4,
                           Math.min(
                             100,
-                            ((instrument.price - instrument.low24h) /
+                            ((storePrice - instrument.low24h) /
                               Math.max(1e-9, instrument.high24h - instrument.low24h)) *
                               100
                           )
@@ -4146,13 +4393,17 @@ export function ChartWorkspace() {
                     <div className="grid grid-cols-2 gap-y-2 gap-x-3 pt-2.5 text-[12px] border-t border-[var(--border-subtle)]">
                       <div>
                         <span className="text-[11px] text-[var(--text-muted)] block">Bid / Ask</span>
-                        <span className="tabular-nums font-medium text-[var(--text-primary)]">
-                          {formatPrice(instrument.bid, instrument.decimals)} / {formatPrice(instrument.ask, instrument.decimals)}
-                        </span>
+                        <span
+                          ref={sidebarBidAskRef}
+                          className="tabular-nums font-medium text-[var(--text-primary)]"
+                        />
                       </div>
                       <div>
                         <span className="text-[11px] text-[var(--text-muted)] block">Spread</span>
-                        <span className="tabular-nums font-medium text-[var(--text-primary)]">{instrument.spread}</span>
+                        <span
+                          ref={sidebarSpreadRef}
+                          className="tabular-nums font-medium text-[var(--text-primary)]"
+                        />
                       </div>
                       <div>
                         <span className="text-[11px] text-[var(--text-muted)] block">24h Volume</span>
@@ -4236,71 +4487,7 @@ export function ChartWorkspace() {
           </aside>
         )}
 
-        {/* TRADINGVIEW-STYLE FAR-RIGHT VERTICAL ICON RAIL */}
-        <div className="hidden md:flex w-10 shrink-0 flex-col items-center py-2 gap-1.5 bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] select-none">
-          <button
-            type="button"
-            title="Watchlist & Instrument Details"
-            onClick={() => {
-              if (rightPanelOpen && rightPanelTab === 'market') {
-                setRightPanelOpen(false);
-              } else {
-                setRightPanelOpen(true);
-                setRightPanelTab('market');
-              }
-            }}
-            className={`p-2 rounded transition-colors cursor-pointer ${
-              rightPanelOpen && rightPanelTab === 'market'
-                ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
-            }`}
-          >
-            <List className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            title="Object Tree"
-            onClick={() => {
-              if (rightPanelOpen && rightPanelTab === 'objects') {
-                setRightPanelOpen(false);
-              } else {
-                setRightPanelOpen(true);
-                setRightPanelTab('objects');
-              }
-            }}
-            className={`relative p-2 rounded transition-colors cursor-pointer ${
-              rightPanelOpen && rightPanelTab === 'objects'
-                ? 'bg-[#2962FF]/15 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            {activeDrawings.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#2962FF] text-white text-[9px] font-mono flex items-center justify-center">
-                {activeDrawings.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="Price Alerts"
-            onClick={() => openCreateAlertModal(instrument.symbol)}
-            className="p-2 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
-          >
-            <BellPlus className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            title="Indicators, Metrics & Strategies"
-            onClick={() => setIndicatorsModalOpen(true)}
-            className="p-2 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
-          >
-            <Activity className="w-4 h-4" />
-          </button>
-        </div>
+        {/* Far-right vertical icon rail is rendered globally by RightWorkspaceDock */}
 
         {/* MOBILE OBJECT MANAGER OVERLAY (< md screens) */}
         {rightPanelOpen && rightPanelTab === 'objects' && (
@@ -4504,6 +4691,12 @@ export function ChartWorkspace() {
         onReloadServer={() => void handleReloadConflictServer()}
         onSaveAsNew={() => void handleSaveConflictAsNew()}
         onDismiss={() => setLayoutConflict(null)}
+      />
+
+      <PineScriptSettingsModal
+        script={pineSettingsScript}
+        onClose={() => setPineSettingsScriptId(null)}
+        onSaveOverrides={updatePineScriptInputs}
       />
     </div>
   );

@@ -54,7 +54,7 @@ function formatInstant(iso?: string | null): string {
   return d.toLocaleString();
 }
 
-function getTickRecency(iso?: string | null): {
+function getTickRecency(iso?: string | null, referenceMs?: number | null): {
   label: string;
   dotColor: string;
   textClass: string;
@@ -66,7 +66,11 @@ function getTickRecency(iso?: string | null): {
   if (Number.isNaN(ts)) {
     return { label: 'Recorded', dotColor: '#64748B', textClass: 'text-[var(--text-muted)]' };
   }
-  const ageSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const nowMs = referenceMs ?? Date.now();
+  const ageSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (ageSec < 5) {
+    return { label: 'just now', dotColor: '#089981', textClass: 'text-[#089981]' };
+  }
   if (ageSec < 60) {
     return { label: `${ageSec}s ago`, dotColor: '#089981', textClass: 'text-[#089981]' };
   }
@@ -153,6 +157,7 @@ export function AdminDashboardSection() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncingNews, setSyncingNews] = useState(false);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
 
   const loadStats = useCallback(async () => {
     setLoading(true);
@@ -163,6 +168,7 @@ export function AdminDashboardSection() {
         kestrelApi.getAdminCandleHistory().catch(() => null),
       ]);
       setStats(data);
+      setLastFetchedAt(Date.now());
       if (history) {
         setCandleHistory(history);
       }
@@ -395,6 +401,11 @@ export function AdminDashboardSection() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {lastFetchedAt && (
+            <span className="text-[11px] font-mono text-[var(--text-muted)] hidden sm:inline">
+              Snapshot: {new Date(lastFetchedAt).toLocaleTimeString()}
+            </span>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -768,7 +779,7 @@ export function AdminDashboardSection() {
           ) : (
             <div className="divide-y divide-[var(--border-subtle)] text-xs">
               {tickEntries.map(([provider, ts]) => {
-                const recency = getTickRecency(ts);
+                const recency = getTickRecency(ts, lastFetchedAt);
                 return (
                   <div key={provider} className="py-2.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -779,7 +790,14 @@ export function AdminDashboardSection() {
                       <span className="font-mono font-semibold text-[var(--text-primary)] truncate">
                         {provider}
                       </span>
-                      <span className={`text-[10px] font-mono ${recency.textClass}`}>
+                      <span
+                        className={`px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] text-[10px] font-mono ${recency.textClass}`}
+                        title={
+                          lastFetchedAt
+                            ? `Age at dashboard snapshot (${new Date(lastFetchedAt).toLocaleTimeString()})`
+                            : undefined
+                        }
+                      >
                         {recency.label}
                       </span>
                     </div>

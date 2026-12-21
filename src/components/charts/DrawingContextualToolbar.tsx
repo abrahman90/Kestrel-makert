@@ -337,7 +337,6 @@ export function DrawingContextualToolbar({
         <div
           role="button"
           tabIndex={0}
-          title="Drag floating toolbar"
           aria-label="Drag floating toolbar"
           onPointerDown={handleGripPointerDown}
           onPointerMove={handleGripPointerMove}
@@ -351,7 +350,6 @@ export function DrawingContextualToolbar({
         {/* Templates Dropdown Button (TradingView [⊞+] style) */}
         <button
           type="button"
-          title="Templates"
           aria-label="Templates"
           onClick={(e) => {
             if (onApplyTemplate || onSaveTemplate) {
@@ -375,7 +373,6 @@ export function DrawingContextualToolbar({
         {/* Line / Border Color Swatch */}
         <button
           type="button"
-          title={caps.hasFill ? 'Border color' : 'Line color'}
           aria-label={caps.hasFill ? 'Border color' : 'Line color'}
           onClick={(e) => openPopoverAt('lineColor', e, 186)}
           className="h-7 w-7 flex items-center justify-center rounded hover:bg-[var(--bg-panel)] transition-colors cursor-pointer shrink-0"
@@ -390,7 +387,6 @@ export function DrawingContextualToolbar({
         {caps.hasFill && (
           <button
             type="button"
-            title="Background fill color"
             aria-label="Background fill color"
             onClick={(e) => openPopoverAt('fillColor', e, 186)}
             className="h-7 w-7 flex items-center justify-center rounded hover:bg-[var(--bg-panel)] transition-colors cursor-pointer shrink-0"
@@ -409,7 +405,6 @@ export function DrawingContextualToolbar({
         {caps.hasLineStyle && (
           <button
             type="button"
-            title={`Line width (${currentStrokePx}px)`}
             aria-label="Line width"
             onClick={(e) => openPopoverAt('strokeWidth', e, 132)}
             className={`h-7 px-1.5 flex items-center gap-1 rounded text-[11px] font-mono transition-colors cursor-pointer shrink-0 ${
@@ -430,7 +425,6 @@ export function DrawingContextualToolbar({
         {caps.hasLineStyle && (
           <button
             type="button"
-            title={`Line style (${drawing.lineStyle})`}
             aria-label="Line style"
             onClick={(e) => openPopoverAt('lineStyle', e, 140)}
             className={`h-7 w-7 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
@@ -447,7 +441,6 @@ export function DrawingContextualToolbar({
         {(caps.hasText || caps.hasTable) && (
           <button
             type="button"
-            title={labelTextValue ? 'Edit label text on chart' : 'Add text on chart'}
             aria-label="Add or edit text"
             onClick={() => {
               setActivePopover(null);
@@ -473,7 +466,6 @@ export function DrawingContextualToolbar({
         {/* Settings Gear (opens TradingView DrawingSettingsModal) */}
         <button
           type="button"
-          title="Settings"
           aria-label="Drawing settings"
           onClick={() => {
             setActivePopover(null);
@@ -488,7 +480,6 @@ export function DrawingContextualToolbar({
         {/* Clone / Duplicate */}
         <button
           type="button"
-          title="Clone"
           aria-label="Clone drawing"
           onClick={() => {
             setActivePopover(null);
@@ -503,7 +494,6 @@ export function DrawingContextualToolbar({
         {onCreateAlert && alertTargetPrice !== null && (
           <button
             type="button"
-            title={`Add alert at ${alertTargetPrice.toFixed(instrument.decimals)}`}
             aria-label="Create alert at drawing price"
             onClick={() => {
               setActivePopover(null);
@@ -518,7 +508,6 @@ export function DrawingContextualToolbar({
         {/* Lock / Unlock */}
         <button
           type="button"
-          title={drawing.locked ? 'Unlock' : 'Lock'}
           aria-label={drawing.locked ? 'Unlock drawing' : 'Lock drawing'}
           onClick={() => onUpdate(drawing.id, { locked: !drawing.locked })}
           className={`h-7 w-7 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
@@ -533,7 +522,6 @@ export function DrawingContextualToolbar({
         {/* Hide / Show */}
         <button
           type="button"
-          title={drawing.visible ? 'Hide' : 'Show'}
           aria-label={drawing.visible ? 'Hide drawing' : 'Show drawing'}
           onClick={() => onUpdate(drawing.id, { visible: !drawing.visible })}
           className={`h-7 w-7 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
@@ -548,7 +536,6 @@ export function DrawingContextualToolbar({
         {/* Delete */}
         <button
           type="button"
-          title="Remove (Delete)"
           aria-label="Delete drawing"
           onClick={() => {
             setActivePopover(null);
@@ -562,7 +549,6 @@ export function DrawingContextualToolbar({
         {/* More (...) */}
         <button
           type="button"
-          title="More options"
           aria-label="More drawing options"
           onClick={(e) => openPopoverAt('more', e, 210)}
           className={`h-7 w-7 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${

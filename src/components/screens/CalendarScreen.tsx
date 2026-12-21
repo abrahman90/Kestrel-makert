@@ -3,6 +3,7 @@ import { Calendar as CalendarIcon, ChevronDown, ChevronUp, RefreshCw } from 'luc
 import { usePlatform } from '../../context/PlatformContext';
 import { ImpactLevel } from '../../types/market';
 import { Button, EmptyState, Panel, SegmentedTabs, Select } from '../ui/DesignSystem';
+import { CurrencyFlagLogo } from '../ui/InstrumentLogo';
 
 type ImpactFilter = 'All' | ImpactLevel;
 
@@ -179,10 +180,13 @@ export function CalendarScreen() {
                           <div className="text-[11px] text-[var(--text-muted)] pl-4.5">{ev.time}</div>
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
-                          <span className="font-mono font-semibold text-[var(--text-primary)]">
-                            {ev.currency}
-                          </span>
-                          <span className="ml-2 text-[var(--text-secondary)]">{ev.country}</span>
+                          <div className="inline-flex items-center gap-2">
+                            <CurrencyFlagLogo code={ev.currency} size={20} />
+                            <span className="font-mono font-semibold text-[var(--text-primary)]">
+                              {ev.currency}
+                            </span>
+                            <span className="text-[var(--text-secondary)]">{ev.country}</span>
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
                           <ImpactBars level={ev.impact} />

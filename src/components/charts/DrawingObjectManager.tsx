@@ -11,12 +11,14 @@ import {
   Layers,
   Lock,
   Search,
+  Settings,
   Trash2,
   Unlock,
   X,
 } from 'lucide-react';
 import { getDrawingToolDef } from '../../data/drawingToolsCatalog';
 import { ChartDrawing, IndicatorConfig, Instrument, Timeframe } from '../../types/market';
+import { ActivePineScript } from '../../utils/pineScriptEngine';
 import { formatTimeframeShortLabel } from '../../utils/candleTimer';
 import { Input, Select } from '../ui/DesignSystem';
 import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
@@ -26,6 +28,10 @@ interface DrawingObjectManagerProps {
   instrument?: Instrument;
   indicators?: IndicatorConfig[];
   onToggleIndicator?: (id: IndicatorConfig['id']) => void;
+  pineScripts?: ActivePineScript[];
+  onTogglePineScript?: (id: string) => void;
+  onOpenPineSettings?: (id: string) => void;
+  onRemovePineScript?: (id: string) => void;
   drawings: ChartDrawing[];
   selectedId: string | null;
   currentTimeframe?: Timeframe;
@@ -42,6 +48,10 @@ export function DrawingObjectManager({
   instrument,
   indicators = [],
   onToggleIndicator,
+  pineScripts = [],
+  onTogglePineScript,
+  onOpenPineSettings,
+  onRemovePineScript,
   drawings,
   selectedId,
   currentTimeframe,
@@ -163,7 +173,7 @@ export function DrawingObjectManager({
                       {onToggleIndicator && (
                         <button
                           type="button"
-                          title={`Hide ${ind.label}`}
+                          aria-label={`Hide ${ind.label}`}
                           onClick={() => onToggleIndicator(ind.id)}
                           className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0"
                         >
@@ -172,6 +182,61 @@ export function DrawingObjectManager({
                       )}
                     </div>
                   ))}
+              </div>
+            )}
+
+            {/* Active Pine Scripts inside Object Tree */}
+            {pineScripts.length > 0 && (
+              <div className="px-2 pb-1.5 space-y-0.5">
+                {pineScripts.map((ps) => (
+                  <div
+                    key={ps.id}
+                    className={`flex items-center justify-between gap-2 pl-5 pr-1.5 py-1 rounded text-[11px] hover:bg-[var(--bg-panel)]/70 group ${
+                      ps.visible ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)] opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Activity className="w-3 h-3 shrink-0 text-[#60A5FA]" />
+                      <span className="truncate">{ps.shortTitle}</span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onOpenPineSettings && (
+                        <button
+                          type="button"
+                          aria-label={`Settings for ${ps.shortTitle}`}
+                          onClick={() => onOpenPineSettings(ps.id)}
+                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <Settings className="w-3 h-3" />
+                        </button>
+                      )}
+                      {onTogglePineScript && (
+                        <button
+                          type="button"
+                          aria-label={ps.visible ? `Hide ${ps.shortTitle}` : `Show ${ps.shortTitle}`}
+                          onClick={() => onTogglePineScript(ps.id)}
+                          className={`p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity cursor-pointer ${
+                            ps.visible
+                              ? 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                              : 'opacity-100'
+                          }`}
+                        >
+                          {ps.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        </button>
+                      )}
+                      {onRemovePineScript && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${ps.shortTitle}`}
+                          onClick={() => onRemovePineScript(ps.id)}
+                          className="p-1 rounded text-[var(--text-muted)] hover:text-[#F23645] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

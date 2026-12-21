@@ -371,7 +371,6 @@ export function DrawingToolbar({
           <div className="relative group/slot w-full flex items-center justify-center px-0.5">
             <button
               type="button"
-              title={`${activeCursorOption.label} cursor (Esc) — Click right arrow or hold for options`}
               aria-label={`Cursor tool: ${activeCursorOption.label}`}
               aria-pressed={activeTool === 'cursor' && !zoomMode}
               onPointerDown={(e) => startHoldToOpen({ type: 'cursor' }, e.currentTarget, 150)}
@@ -391,7 +390,7 @@ export function DrawingToolbar({
                   ? cursorMode === 'eraser'
                     ? 'bg-[#F23645]/18 text-[#F23645]'
                     : 'bg-[#2962FF]/18 text-[#2962FF]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                  : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
               }`}
             >
               <ActiveCursorIcon className="w-[18px] h-[18px]" />
@@ -432,9 +431,6 @@ export function DrawingToolbar({
               >
                 <button
                   type="button"
-                  title={`${lastToolDef?.name ?? group.label}${
-                    lastToolDef?.shortcut ? ` (${lastToolDef.shortcut})` : ''
-                  } — Click arrow or hold for ${group.label}`}
                   aria-label={`${group.label}: ${lastToolDef?.name ?? group.label}`}
                   aria-pressed={isGroupActive}
                   onPointerDown={(e) =>
@@ -456,7 +452,7 @@ export function DrawingToolbar({
                   className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
                     isGroupActive || isMenuOpen
                       ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                      : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
                   }`}
                 >
                   <Icon className="w-[18px] h-[18px]" />
@@ -486,7 +482,6 @@ export function DrawingToolbar({
           {/* 7. Measurement & Zoom (Measure Ruler + Zoom In Magnifying Glass) */}
           <button
             type="button"
-            title="Measure (Price & Bar Range)"
             aria-label="Measure tool"
             aria-pressed={activeTool === 'measure' && !zoomMode}
             onClick={() => {
@@ -497,7 +492,7 @@ export function DrawingToolbar({
             className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               activeTool === 'measure' && !zoomMode
                 ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             <TvMeasureIcon className="w-[18px] h-[18px]" />
@@ -505,7 +500,6 @@ export function DrawingToolbar({
 
           <button
             type="button"
-            title="Zoom In (Click or drag area on chart)"
             aria-label="Zoom In tool"
             aria-pressed={zoomMode}
             onClick={() => {
@@ -517,7 +511,7 @@ export function DrawingToolbar({
             className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               zoomMode
                 ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             <ZoomIn className="w-[18px] h-[18px]" />
@@ -530,13 +524,6 @@ export function DrawingToolbar({
           <div className="relative group/slot w-full flex items-center justify-center px-0.5">
             <button
               type="button"
-              title={`Magnet Mode: ${
-                normalizedMagnet === 'off'
-                  ? 'OFF'
-                  : normalizedMagnet === 'weak'
-                  ? 'Weak Magnet (Snap near OHLC)'
-                  : 'Strong Magnet (Always snap OHLC)'
-              }`}
               aria-label="Toggle Magnet Mode"
               aria-pressed={normalizedMagnet !== 'off'}
               onPointerDown={(e) => startHoldToOpen({ type: 'magnet' }, e.currentTarget, 150)}
@@ -553,7 +540,7 @@ export function DrawingToolbar({
               className={`relative w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
                 normalizedMagnet !== 'off'
                   ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                  : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
               }`}
             >
               <TvMagnetIcon className="w-[18px] h-[18px]" />
@@ -581,14 +568,13 @@ export function DrawingToolbar({
           {/* Stay in Drawing Mode */}
           <button
             type="button"
-            title={`Stay in Drawing Mode: ${stayInDrawingMode ? 'ON' : 'OFF'}`}
             aria-label="Toggle Stay in Drawing Mode"
             aria-pressed={stayInDrawingMode}
             onClick={onToggleStayInDrawingMode}
             className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               stayInDrawingMode
                 ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             <InfinityIcon className="w-[18px] h-[18px]" />
@@ -597,14 +583,13 @@ export function DrawingToolbar({
           {/* Lock All Drawings */}
           <button
             type="button"
-            title={lockAllDrawings ? 'Unlock All Drawings' : 'Lock All Drawings'}
             aria-label={lockAllDrawings ? 'Unlock All Drawings' : 'Lock All Drawings'}
             aria-pressed={lockAllDrawings}
             onClick={onToggleLockAll}
             className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               lockAllDrawings
                 ? 'bg-[#F0B90B]/15 text-[#F0B90B]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             {lockAllDrawings ? (
@@ -617,14 +602,13 @@ export function DrawingToolbar({
           {/* Hide All Drawings */}
           <button
             type="button"
-            title={hideAllDrawings ? 'Show All Drawings' : 'Hide All Drawings'}
             aria-label={hideAllDrawings ? 'Show All Drawings' : 'Hide All Drawings'}
             aria-pressed={hideAllDrawings}
             onClick={onToggleHideAll}
             className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               hideAllDrawings
                 ? 'bg-[#F0B90B]/15 text-[#F0B90B]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             {hideAllDrawings ? (
@@ -640,7 +624,6 @@ export function DrawingToolbar({
           <div className="relative group/slot w-full flex items-center justify-center px-0.5">
             <button
               type="button"
-              title="Remove Objects (Drawings / Indicators)"
               aria-label="Remove drawings or indicators"
               aria-expanded={openMenu?.type === 'remove'}
               onClick={(e) => {
@@ -653,7 +636,7 @@ export function DrawingToolbar({
               className={`w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
                 openMenu?.type === 'remove'
                   ? 'bg-[#F23645]/15 text-[#F23645]'
-                  : 'text-[var(--text-secondary)] hover:text-[#F23645] hover:bg-[#F23645]/10'
+                  : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-[#F23645] hover:bg-[#F23645]/10'
               }`}
             >
               <Trash2 className="w-[18px] h-[18px]" />
@@ -676,14 +659,13 @@ export function DrawingToolbar({
           {/* Object Tree Toggle */}
           <button
             type="button"
-            title={`Object Tree (${drawingCount})`}
             aria-label="Toggle Object Tree"
             aria-pressed={objectManagerOpen}
             onClick={onToggleObjectManager}
             className={`relative w-9 h-9 flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
               objectManagerOpen
                 ? 'bg-[#2962FF]/18 text-[#2962FF]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+                : 'text-[#1E293B] dark:text-[#D1D4DC] hover:text-black dark:hover:text-white hover:bg-black/8 dark:hover:bg-white/10'
             }`}
           >
             <Layers className="w-[18px] h-[18px]" />

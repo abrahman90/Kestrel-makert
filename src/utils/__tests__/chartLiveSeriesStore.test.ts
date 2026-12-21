@@ -86,12 +86,14 @@ describe('chartLiveSeriesStore (B5 imperative rAF live-tick store)', () => {
     assert.equal(store.applyTick({ price: 999, time: 1700000050, tickType: 'TRADE' }, '1m'), false);
     assert.equal(store.getLatestCandle()?.close, 51);
 
-    // Genuine interval rollover into next 1m bar (1700000160 -> bucket 1700000120.. wait: 1700000100 % 60 = 40; next aligned bucket >= 1700000160)
+    // Genuine interval rollover into next 1m bar: open = previous close (51), high = max(51, 53.5), low = min(51, 53.5), close = 53.5
     const rolled = store.applyTick({ price: 53.5, time: 1700000180, tickType: 'TRADE' }, '1m');
     assert.equal(rolled, true);
     assert.equal(store.getCandles().length, 2);
     assert.equal(structuralReasons.at(-1), 'rollover');
-    assert.equal(store.getLatestCandle()?.open, 53.5);
+    assert.equal(store.getLatestCandle()?.open, 51);
+    assert.equal(store.getLatestCandle()?.high, 53.5);
+    assert.equal(store.getLatestCandle()?.low, 51);
     assert.equal(store.getLatestCandle()?.close, 53.5);
 
     // Authoritative WS candle update merges cleanly without extra structural event

@@ -1,5 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CheckCircle2, ChevronLeft, ChevronRight, ChevronsRight, Plus, X, Zap } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowUpToLine,
+  Bell,
+  Braces,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Info,
+  Layers,
+  MoreHorizontal,
+  Plus,
+  Settings,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   Candle,
   ChartDrawing,
@@ -25,6 +45,13 @@ import type { HistoryEndState } from '../../utils/chartCandleCache';
 import type { ChartLiveSeriesStore } from '../../utils/chartLiveSeriesStore';
 import { resolveUnifiedMarketStatus, UnifiedStatusTone } from '../../utils/marketFreshness';
 import {
+  computeCandleGeometry,
+  computeVisiblePriceScale,
+  DEFAULT_RIGHT_OFFSET_BARS,
+  DEFAULT_VISIBLE_CANDLES,
+  seriesHasVolume,
+} from '../../utils/chartPriceScale';
+import {
   computePositionCandleReach,
   computePositionMetrics,
   formatMetricNumber,
@@ -42,7 +69,17 @@ import {
   resolvePointFractionalIndex,
   resolvePositionForCandles,
 } from '../../utils/drawingTimeAnchor';
-import { getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
+import { CurrencyFlagLogo, getInstrumentServerName, InstrumentLogo } from '../ui/InstrumentLogo';
+import {
+  buildChartEventMarkers,
+  formatEventDateTime,
+  resolveEventCurrencyCode,
+} from '../../utils/chartEventMarkers';
+import {
+  ActivePineScript,
+  evaluatePineScript,
+  PineEvaluationResult,
+} from '../../utils/pineScriptEngine';
 import { KestrelLoader } from '../ui/KestrelLoader';
 import { ChartContextMenu } from './ChartContextMenu';
 import { CandleColorPopover } from './CandleColorPopover';
@@ -233,6 +270,14 @@ interface TradingChartCanvasProps {
   onReplayPick?: (index: number) => void;
   symbolNews?: MatchedSymbolNewsItem[];
   onOpenAllSymbolNews?: () => void;
+  pineScripts?: ActivePineScript[];
+  onTogglePineScript?: (id: string) => void;
+  onRemovePineScript?: (id: string) => void;
+  onOpenPineSettings?: (id: string) => void;
+  onOpenPineSource?: (id: string) => void;
+  onDuplicatePineScript?: (id: string) => void;
+  onReorderPineScript?: (id: string, direction: 'front' | 'back') => void;
+  onOpenObjectTree?: () => void;
 }
 
 interface PendingPoint {
@@ -346,9 +391,20 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   onReplayPick,
   symbolNews = [],
   onOpenAllSymbolNews,
+  pineScripts = [],
+  onTogglePineScript,
+  onRemovePineScript,
+  onOpenPineSettings,
+  onOpenPineSource,
+  onDuplicatePineScript,
+  onReorderPineScript,
+  onOpenObjectTree,
 }: TradingChartCanvasProps) {
   const effectiveChartTheme: 'light' | 'dark' = visualSettings.chartTheme ?? theme ?? 'light';
-  const defaultRightWhitespace = Math.max(0, Math.min(40, visualSettings.rightOffsetBars ?? 12));
+  const defaultRightWhitespace = Math.max(
+    0,
+    Math.min(40, visualSettings.rightOffsetBars ?? DEFAULT_RIGHT_OFFSET_BARS)
+  );
   const effectiveTimeZone = useMemo(
     () => resolveEffectiveTimeZone(visualSettings.timezone, instrument.exchange, instrument.category),
     [visualSettings.timezone, instrument.exchange, instrument.category]
@@ -357,7 +413,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [size, setSize] = useState({ width: 900, height: 520 });
-  const [visibleCount, setVisibleCount] = useState(85);
+  const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_CANDLES);
   const [rightOffset, setRightOffset] = useState(-defaultRightWhitespace);
   const rightOffsetRef = useRef(rightOffset);
   rightOffsetRef.current = rightOffset;
@@ -374,6 +430,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
   const hoverRafRef = useRef<number | null>(null);
   const axisPlusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const currentPriceLogoRef = useRef<HTMLDivElement | null>(null);
   const lastHoveredBarIdxRef = useRef<number | null>(null);
   const setHoverPosImperativeRef = useRef<(next: { x: number; y: number } | null) => void>(() => {});
   const setHoverPos = useCallback((next: { x: number; y: number } | null) => {
@@ -606,7 +663,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     stopInertia();
     setHoverPos(null);
     setRightOffset(-defaultRightWhitespace);
-    setVisibleCount(85);
+    setVisibleCount(DEFAULT_VISIBLE_CANDLES);
     setPriceScaleZoom(1);
     setPriceScaleOffset(0);
     onAutoScaleChange?.(true);
@@ -696,7 +753,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       );
     } else if (navCommand.type === 'reset') {
       setRightOffset(-defaultRightWhitespace);
-      setVisibleCount(85);
+      setVisibleCount(DEFAULT_VISIBLE_CANDLES);
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
       onAutoScaleChange?.(true);
@@ -1033,6 +1090,9 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const ohlcCloseRef = useRef<HTMLSpanElement | null>(null);
   const ohlcDeltaRef = useRef<HTMLSpanElement | null>(null);
   const ohlcVolRef = useRef<HTMLSpanElement | null>(null);
+  const sellPriceRef = useRef<HTMLSpanElement | null>(null);
+  const buyPriceRef = useRef<HTMLSpanElement | null>(null);
+  const spreadBadgeRef = useRef<HTMLSpanElement | null>(null);
 
   const { displayCandles, indicatorSeries } = useMemo(() => {
     if (
@@ -1125,50 +1185,28 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const mainPaneHeight = availableHeight - subPaneCount * (subPaneHeight + 6);
 
   const { minPrice, maxPrice } = useMemo(() => {
-    let min = Infinity;
-    let max = -Infinity;
-    for (let i = startIndex; i < endIndex; i++) {
-      const c = displayCandles[i];
-      if (!c) continue;
-      if (c.low < min) min = c.low;
-      if (c.high > max) max = c.high;
-      if (indicatorSeries.bb) {
-        const up = indicatorSeries.bb.upper[i];
-        const lo = indicatorSeries.bb.lower[i];
-        if (up !== null && up > max) max = up;
-        if (lo !== null && lo < min) min = lo;
-      }
-    }
-    if (!Number.isFinite(min) || !Number.isFinite(max)) {
-      const fallback = displayCandles[totalBars - 1]?.close ?? instrument.price;
-      min = fallback * 0.98;
-      max = fallback * 1.02;
-    }
-    const baseSpan = Math.max(max - min, instrument.price * 0.004 || 0.01);
-    const pad = baseSpan * 0.09;
-    const autoMin = min - pad;
-    const autoMax = max + pad;
-
-    if (priceScaleZoom === 1 && priceScaleOffset === 0) {
-      return { minPrice: autoMin, maxPrice: autoMax };
-    }
-
-    const autoSpan = autoMax - autoMin;
-    const mid = (autoMin + autoMax) / 2 + priceScaleOffset * autoSpan;
-    const halfSpan = (autoSpan / 2) * priceScaleZoom;
-    const nextMin = visualSettings.logScale ? Math.max(0.00001, mid - halfSpan) : mid - halfSpan;
-    const nextMax = Math.max(nextMin + 0.00001, mid + halfSpan);
-    return { minPrice: nextMin, maxPrice: nextMax };
+    const scale = computeVisiblePriceScale({
+      candles: displayCandles,
+      viewStart,
+      viewEnd,
+      fallbackPrice: instrument.price,
+      decimals: instrument.decimals,
+      logScale: visualSettings.logScale,
+      priceScaleZoom,
+      priceScaleOffset,
+    });
+    return { minPrice: scale.minPrice, maxPrice: scale.maxPrice };
   }, [
     displayCandles,
-    totalBars,
-    startIndex,
-    endIndex,
-    indicatorSeries.bb,
+    viewStart,
+    viewEnd,
     instrument.price,
+    instrument.decimals,
     priceScaleZoom,
     priceScaleOffset,
     visualSettings.logScale,
+    size.width,
+    size.height,
   ]);
 
   const indexToX = (idx: number) => {
@@ -1176,82 +1214,89 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     return (idx - viewStart + 0.5) * slotW;
   };
 
-  // Timeline Lightning News Markers (⚡) anchored directly above the bottom X-axis
-  const timelineNewsMarkers = useMemo(() => {
-    if (visualSettings.eventsLatestNews === false) return [];
-    if (symbolNews.length === 0 || displayCandles.length === 0 || plotWidth < 80) return [];
+  // Low-frequency clock (15s) so upcoming economic events disappear automatically
+  // as soon as live time/price passes their vertical line (zero per-tick React commits).
+  const [eventClockSec, setEventClockSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setEventClockSec(Math.floor(Date.now() / 1000));
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
-    const firstTime = displayCandles[0].time;
-    const lastIdx = displayCandles.length - 1;
-    const lastTime = displayCandles[lastIdx].time;
-    const slotW = plotWidth / actualCount;
-    const toX = (idx: number) => (idx - viewStart + 0.5) * slotW;
-
-    const findClosestBarIdx = (tsSec: number): number => {
-      if (tsSec >= lastTime) return lastIdx;
-      if (tsSec <= firstTime) return 0;
-      let lo = 0;
-      let hi = lastIdx;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (displayCandles[mid].time < tsSec) lo = mid + 1;
-        else hi = mid;
-      }
-      if (lo > 0 && Math.abs(displayCandles[lo - 1].time - tsSec) < Math.abs(displayCandles[lo].time - tsSec)) {
-        return lo - 1;
-      }
-      return lo;
-    };
-
-    const clusters: { id: string; x: number; barIndex: number; items: MatchedSymbolNewsItem[] }[] = [];
-    const candidateItems = symbolNews.slice(0, 20);
-    let placedInRange = 0;
-
-    for (const item of candidateItems) {
-      const withinLoadedSpan = item.timestampSec >= firstTime && item.timestampSec <= lastTime + 86400 * 3;
-      if (!withinLoadedSpan) continue;
-      const barIdx = findClosestBarIdx(item.timestampSec);
-      const mx = toX(barIdx);
-      if (mx < 16 || mx > plotWidth - 16) continue;
-      placedInRange++;
-      const existing = clusters.find((c) => Math.abs(c.x - mx) < 28);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        clusters.push({ id: `nm-${item.id}`, x: mx, barIndex: barIdx, items: [item] });
-      }
-    }
-
-    // If matched news exists (e.g. yesterday's dispatch on a 1m chart) and none landed inside
-    // the visible window, surface the latest matched updates cleanly near the latest visible bar
-    if (placedInRange === 0 && candidateItems.length > 0) {
-      const anchorIdx = Math.max(startIndex, Math.min(lastIdx, endIndex - 2));
-      const anchorX = Math.max(24, Math.min(plotWidth - 24, toX(anchorIdx)));
-      clusters.push({
-        id: `nm-latest-${candidateItems[0].id}`,
-        x: anchorX,
-        barIndex: anchorIdx,
-        items: candidateItems.slice(0, 5),
-      });
-    }
-
-    return clusters;
-  }, [
-    symbolNews,
-    displayCandles,
-    plotWidth,
-    actualCount,
-    viewStart,
-    startIndex,
-    endIndex,
-    visualSettings.eventsLatestNews,
-  ]);
+  // Timeline Current-Price Thunder (⚡) + Upcoming Economic Events with vertical dashed lines
+  const timelineNewsMarkers = useMemo(
+    () =>
+      buildChartEventMarkers({
+        items: symbolNews,
+        candles: displayCandles,
+        timeframe,
+        instrumentSymbol: instrument.symbol,
+        plotWidth,
+        actualCount,
+        viewStart,
+        startIndex,
+        endIndex,
+        showEconomic: visualSettings.eventsEconomicVisible !== false,
+        economicOnlyFuture: visualSettings.eventsEconomicOnlyFuture !== false,
+        showNews: visualSettings.eventsLatestNews !== false,
+        nowSec: eventClockSec,
+      }),
+    [
+      symbolNews,
+      displayCandles,
+      timeframe,
+      instrument.symbol,
+      plotWidth,
+      actualCount,
+      viewStart,
+      startIndex,
+      endIndex,
+      visualSettings.eventsEconomicVisible,
+      visualSettings.eventsEconomicOnlyFuture,
+      visualSettings.eventsLatestNews,
+      eventClockSec,
+    ]
+  );
 
   const activeTimelineNewsId = pinnedNewsMarkerId ?? hoveredNewsMarkerId;
   const activeTimelineNewsMarker = useMemo(
     () => timelineNewsMarkers.find((m) => m.id === activeTimelineNewsId) ?? null,
     [timelineNewsMarkers, activeTimelineNewsId]
   );
+
+  const [openPineMenuId, setOpenPineMenuId] = useState<string | null>(null);
+  const [aboutPineScriptId, setAboutPineScriptId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openPineMenuId) return;
+    const onDown = () => setOpenPineMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPineMenuId(null);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openPineMenuId]);
+
+  // Evaluate active Pine Scripts off the live-tick hot path (memoized on scripts/candles/timezone)
+  const evaluatedPineScripts = useMemo<
+    Array<{ script: ActivePineScript; result: PineEvaluationResult }>
+  >(() => {
+    if (!pineScripts || pineScripts.length === 0) return [];
+    return pineScripts.map((script) => ({
+      script,
+      result: evaluatePineScript(
+        script.code,
+        displayCandles,
+        effectiveTimeZone,
+        script.inputOverrides
+      ),
+    }));
+  }, [pineScripts, displayCandles, effectiveTimeZone]);
 
   const xToUnclampedIndex = (x: number) => {
     const slotW = plotWidth / actualCount;
@@ -1291,7 +1336,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       visualSettings.logScale
     );
 
-  const getChartPoint = (x: number, y: number, allowFuture = false): PendingPoint => {
+  const getChartPoint = (x: number, y: number, allowFuture = true): PendingPoint => {
     const idx = allowFuture ? xToUnclampedIndex(x) : xToIndex(x);
     const rawPrice = yToPrice(y);
     const candle = idx >= 0 && idx < displayCandles.length ? displayCandles[idx] : undefined;
@@ -1331,7 +1376,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     const fx = pointToX(fixedAnchor);
     const fy = priceToY(fixedAnchor.price);
     const snappedPx = snapEndpointAngleWithShift(fx, fy, targetX, targetY);
-    const snappedIdx = xToIndex(snappedPx.x);
+    const snappedIdx = xToUnclampedIndex(snappedPx.x);
     return {
       index: snappedIdx,
       price: Math.max(0.0001, yToPrice(snappedPx.y)),
@@ -1775,6 +1820,38 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     }
   };
 
+  // Single source of truth: Sell/Buy prices always anchor to the liveSeriesStore tail candle
+  const syncBuySellDom = (latestCandle: Candle | undefined, dec: number) => {
+    const storeQuote = liveSeriesStore?.getQuoteSnapshot();
+    const anchorClose = latestCandle?.close ?? storeQuote?.price ?? instrument.price;
+    const bidVal =
+      typeof storeQuote?.bid === 'number' && Number.isFinite(storeQuote.bid) && storeQuote.bid > 0
+        ? storeQuote.bid
+        : anchorClose;
+    const askVal =
+      typeof storeQuote?.ask === 'number' && Number.isFinite(storeQuote.ask) && storeQuote.ask > 0
+        ? storeQuote.ask
+        : anchorClose;
+
+    if (sellPriceRef.current) {
+      sellPriceRef.current.textContent = formatPrice(bidVal, dec);
+    }
+    if (buyPriceRef.current) {
+      buyPriceRef.current.textContent = formatPrice(askVal, dec);
+    }
+    if (spreadBadgeRef.current) {
+      const diff = Math.max(0, askVal - bidVal);
+      if (diff > 0) {
+        const pipFactor = dec >= 4 ? Math.pow(10, dec - 1) : Math.pow(10, dec);
+        const pips = diff * pipFactor;
+        spreadBadgeRef.current.textContent =
+          dec >= 3 ? `${pips.toFixed(1)} pips` : formatPrice(diff, dec);
+      } else {
+        spreadBadgeRef.current.textContent = instrument.spread;
+      }
+    }
+  };
+
   // Main Canvas Render Loop (shared between React render effect and imperative rAF live-tick / crosshair updates)
   const renderCanvasFrame = (imperativeCandles?: Candle[]) => {
     const canvas = canvasRef.current;
@@ -1805,39 +1882,18 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       frameStartIndex = Math.max(0, Math.floor(frameViewStart));
       frameEndIndex = Math.min(frameTotalBars, Math.ceil(frameViewEnd));
 
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (let i = frameStartIndex; i < frameEndIndex; i++) {
-        const c = frameDisplayCandles[i];
-        if (!c) continue;
-        if (c.low < lo) lo = c.low;
-        if (c.high > hi) hi = c.high;
-        if (frameIndicatorSeries.bb) {
-          const up = frameIndicatorSeries.bb.upper[i];
-          const dn = frameIndicatorSeries.bb.lower[i];
-          if (up !== null && up > hi) hi = up;
-          if (dn !== null && dn < lo) lo = dn;
-        }
-      }
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-        const fallback = frameDisplayCandles[frameTotalBars - 1]?.close ?? instrument.price;
-        lo = fallback * 0.98;
-        hi = fallback * 1.02;
-      }
-      const baseSpan = Math.max(hi - lo, instrument.price * 0.004 || 0.01);
-      const pad = baseSpan * 0.09;
-      const autoMin = lo - pad;
-      const autoMax = hi + pad;
-      if (priceScaleZoom === 1 && priceScaleOffset === 0) {
-        frameMinPrice = autoMin;
-        frameMaxPrice = autoMax;
-      } else {
-        const autoSpan = autoMax - autoMin;
-        const mid = (autoMin + autoMax) / 2 + priceScaleOffset * autoSpan;
-        const halfSpan = (autoSpan / 2) * priceScaleZoom;
-        frameMinPrice = visualSettings.logScale ? Math.max(0.00001, mid - halfSpan) : mid - halfSpan;
-        frameMaxPrice = Math.max(frameMinPrice + 0.00001, mid + halfSpan);
-      }
+      const imperativeScale = computeVisiblePriceScale({
+        candles: frameDisplayCandles,
+        viewStart: frameViewStart,
+        viewEnd: frameViewEnd,
+        fallbackPrice: instrument.price,
+        decimals: instrument.decimals,
+        logScale: visualSettings.logScale,
+        priceScaleZoom,
+        priceScaleOffset,
+      });
+      frameMinPrice = imperativeScale.minPrice;
+      frameMaxPrice = imperativeScale.maxPrice;
 
       // Direct DOM update for OHLC + bar delta + volume legend readout (zero React commits on ticks or hover)
       if (frameDisplayCandles.length > 0) {
@@ -1853,6 +1909,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
             ? visualSettings.pricePrecision
             : instrument.decimals;
         syncOhlcLegendDom(targetCandle, dec);
+        syncBuySellDom(frameDisplayCandles[frameDisplayCandles.length - 1], dec);
       }
     } else if (frameDisplayCandles.length > 0) {
       const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;
@@ -1867,6 +1924,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ? visualSettings.pricePrecision
           : instrument.decimals;
       syncOhlcLegendDom(targetCandle, dec);
+      syncBuySellDom(frameDisplayCandles[frameDisplayCandles.length - 1], dec);
       if (onHoverCandle && hoverIdx !== lastHoveredBarIdxRef.current) {
         lastHoveredBarIdxRef.current = hoverIdx;
         if (hoverIdx === null || !frameDisplayCandles[hoverIdx]) {
@@ -2081,16 +2139,21 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       ctx.restore();
     }
 
-    // Time grid & X-axis labels
+    // Time grid & X-axis labels (including future whitespace past latest candle)
     const xLabelEvery = Math.max(6, Math.floor(actualCount / 7));
+    const futureEndIdx = Math.max(endIndex, Math.ceil(viewEnd));
     ctx.font = `${scaleFontSize}px "IBM Plex Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    for (let i = startIndex; i < endIndex; i++) {
+    for (let i = startIndex; i < futureEndIdx; i++) {
       if (i % xLabelEvery !== 0) continue;
       const x = indexToX(i);
-      const c = displayCandles[i];
-      if (!c) continue;
+      if (x < 0 || x > plotWidth) continue;
+      const barTimeSec =
+        i < displayCandles.length
+          ? displayCandles[i]?.time
+          : indexToTimeSec(i, displayCandles, timeframe);
+      if (!barTimeSec) continue;
 
       if (showVertGrid) {
         ctx.strokeStyle = vertGridColor;
@@ -2101,7 +2164,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         ctx.stroke();
       }
 
-      const label = formatAxisTimestamp(c.time, timeframe, effectiveTimeZone);
+      const label = formatAxisTimestamp(barTimeSec, timeframe, effectiveTimeZone);
       ctx.fillStyle = scaleTextColor;
       ctx.fillText(label, x, size.height - timeAxisHeight + 7);
     }
@@ -2139,6 +2202,109 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ctx.stroke();
         }
         prevDay = curDay;
+      }
+      ctx.restore();
+    }
+
+    // TradingView-style Dashed Vertical Lines for Upcoming Economic Events
+    // (automatically disappear once live price/time passes the vertical line)
+    if (replayMode !== 'active' && timelineNewsMarkers.length > 0) {
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      for (const marker of timelineNewsMarkers) {
+        if (!marker.drawVerticalLine) continue;
+        if (marker.lineX < 2 || marker.lineX > plotWidth - 2) continue;
+        const isHighlighted = activeTimelineNewsId === marker.id;
+        ctx.strokeStyle = isHighlighted
+          ? marker.highestImpact === 'High'
+            ? 'rgba(242, 54, 69, 0.85)'
+            : marker.highestImpact === 'Medium'
+            ? 'rgba(245, 158, 11, 0.85)'
+            : 'rgba(100, 116, 139, 0.85)'
+          : effectiveChartTheme === 'light'
+          ? 'rgba(71, 85, 105, 0.55)'
+          : 'rgba(148, 163, 184, 0.42)';
+        const lx = Math.round(marker.lineX) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(lx, topPad);
+        ctx.lineTo(lx, size.height - timeAxisHeight);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Pine Script Background Layers: Session Range Boxes & Daily Vertical Dividers (drawn behind candles)
+    if (evaluatedPineScripts.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, topPad, plotWidth, mainPaneHeight);
+      ctx.clip();
+      const slotW = plotWidth / Math.max(1, actualCount);
+
+      for (const { script, result } of evaluatedPineScripts) {
+        if (!script.visible || !result.ok) continue;
+
+        // 1. Daily vertical divider lines (extend === 'both')
+        for (const ln of result.lines) {
+          if (ln.extend !== 'both') continue;
+          const lx = indexToX(ln.x1Index);
+          if (lx < -2 || lx > plotWidth + 2) continue;
+          ctx.save();
+          ctx.strokeStyle = ln.color;
+          ctx.globalAlpha = effectiveChartTheme === 'light' ? 0.5 : 0.45;
+          ctx.lineWidth = ln.width || 1;
+          applyLineStyle(ctx, ln.style);
+          ctx.beginPath();
+          ctx.moveTo(Math.round(lx) + 0.5, topPad);
+          ctx.lineTo(Math.round(lx) + 0.5, topPad + mainPaneHeight);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 2. Session range boxes (fill + dotted outline + top session label)
+        for (const box of result.boxes) {
+          const xLeft = indexToX(box.startIndex) - slotW * 0.4;
+          const xRight = indexToX(box.endIndex) + slotW * 0.4;
+          if (xRight < 0 || xLeft > plotWidth) continue;
+          const yTop = priceToY(box.top);
+          const yBottom = priceToY(box.bottom);
+          const ry = Math.min(yTop, yBottom);
+          const rh = Math.max(1, Math.abs(yBottom - yTop));
+          const rx = Math.max(-2, xLeft);
+          const rw = Math.min(plotWidth + 2, xRight) - rx;
+          if (rw <= 0) continue;
+
+          ctx.fillStyle = hexToRgba(box.fillColor, box.fillAlpha);
+          ctx.fillRect(rx, ry, rw, rh);
+
+          if (box.borderColor) {
+            ctx.save();
+            ctx.strokeStyle = box.borderColor;
+            ctx.lineWidth = 1;
+            applyLineStyle(ctx, box.borderStyle);
+            ctx.strokeRect(
+              Math.round(xLeft) + 0.5,
+              Math.round(ry) + 0.5,
+              Math.max(1, Math.round(xRight - xLeft)),
+              Math.max(1, Math.round(rh))
+            );
+            ctx.restore();
+          }
+
+          if (box.label) {
+            const midX = (xLeft + xRight) / 2;
+            if (midX >= 0 && midX <= plotWidth) {
+              ctx.save();
+              ctx.fillStyle = box.labelColor || box.fillColor;
+              ctx.font = '600 10px Inter, system-ui, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(box.label, midX, Math.max(topPad + 12, ry - 3));
+              ctx.restore();
+            }
+          }
+        }
       }
       ctx.restore();
     }
@@ -2238,9 +2404,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       drawLineArr(lower, 'rgba(41, 98, 255, 0.55)');
     }
 
-    // Candles / Hollow / Line / Area
-    const slotW = plotWidth / actualCount;
-    const candleW = Math.max(2, Math.min(18, slotW * 0.68));
+    // Candles / Hollow / Line / Area (TradingView-style ~76% body width of bar spacing)
+    const { slotWidth: slotW, bodyWidth: candleW } = computeCandleGeometry(plotWidth, actualCount);
 
     if (chartStyle === 'line' || chartStyle === 'area') {
       ctx.beginPath();
@@ -2332,6 +2497,118 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     drawMA(indicatorSeries.ema20, '#F0B90B');
     drawMA(indicatorSeries.ema50, '#2962FF');
     drawMA(indicatorSeries.sma200, '#AB47BC');
+
+    // Pine Script Foreground Layers: Trendlines, Means, Plot Series, HLines, Weekday Labels & Bottom Dividers
+    if (evaluatedPineScripts.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, topPad, plotWidth, mainPaneHeight);
+      ctx.clip();
+
+      for (const { script, result } of evaluatedPineScripts) {
+        if (!script.visible || !result.ok) continue;
+
+        // Session trendlines & running means (non-extended lines)
+        for (const ln of result.lines) {
+          if (ln.extend === 'both') continue;
+          const x1 = indexToX(ln.x1Index);
+          const x2 = indexToX(ln.x2Index);
+          if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > plotWidth) continue;
+          ctx.save();
+          ctx.strokeStyle = ln.color;
+          ctx.lineWidth = ln.width || 1.3;
+          applyLineStyle(ctx, ln.style);
+          ctx.beginPath();
+          ctx.moveTo(x1, priceToY(ln.y1));
+          ctx.lineTo(x2, priceToY(ln.y2));
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Plot series (overlay lines / VWAP / Max-Min / EMA / SMA / Highest / Lowest)
+        for (const s of result.series) {
+          if (!script.overlay) continue;
+          ctx.save();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = s.width || 1.5;
+          ctx.beginPath();
+          let started = false;
+          let prevX = 0;
+          let prevY = 0;
+          for (let i = startIndex; i < endIndex; i++) {
+            const val = s.values[i];
+            if (val == null || !Number.isFinite(val)) {
+              started = false;
+              continue;
+            }
+            const x = indexToX(i);
+            const y = priceToY(val);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else if (s.style === 'stepline') {
+              ctx.lineTo(x, prevY);
+              ctx.lineTo(x, y);
+            } else {
+              ctx.lineTo(x, y);
+            }
+            prevX = x;
+            prevY = y;
+          }
+          void prevX;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Horizontal lines (hline) for overlay scripts
+        if (script.overlay) {
+          for (const hl of result.hlines) {
+            const hy = priceToY(hl.price);
+            if (hy < topPad || hy > topPad + mainPaneHeight) continue;
+            ctx.save();
+            ctx.strokeStyle = hl.color;
+            ctx.lineWidth = 1;
+            applyLineStyle(ctx, hl.style);
+            ctx.beginPath();
+            ctx.moveTo(0, Math.round(hy) + 0.5);
+            ctx.lineTo(plotWidth, Math.round(hy) + 0.5);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // Top weekday labels (e.g., Monday, Tuesday, Wednesday...)
+        if (result.topLabels.length > 0) {
+          ctx.save();
+          ctx.font = '500 10px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          for (const lbl of result.topLabels) {
+            const lx = indexToX(lbl.index);
+            if (lx < 16 || lx > plotWidth - 16) continue;
+            ctx.fillStyle = lbl.color;
+            ctx.fillText(lbl.text, lx, topPad + 6);
+          }
+          ctx.restore();
+        }
+
+        // Bottom session divider markers ('.' / '❚')
+        if (result.bottomMarkers.length > 0) {
+          ctx.save();
+          ctx.font = '700 11px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          for (const bm of result.bottomMarkers) {
+            const bx = indexToX(bm.index);
+            if (bx < 4 || bx > plotWidth - 4) continue;
+            ctx.fillStyle = bm.color;
+            ctx.fillText(bm.text, bx, topPad + mainPaneHeight - 4);
+          }
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    }
 
     // Compare Instrument
     if (compareInstrument && compareCandles && compareCandles.length === displayCandles.length) {
@@ -4141,7 +4418,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
               hoverPos.y,
               shiftKeyRef.current
             )
-          : getChartPoint(hoverPos.x, hoverPos.y, activeTool === 'long_position' || activeTool === 'short_position');
+          : getChartPoint(hoverPos.x, hoverPos.y, true);
 
       let draftPositionData: PositionDrawingData | undefined;
       if (activeTool === 'long_position' || activeTool === 'short_position') {
@@ -4295,6 +4572,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     const isReplay = replayMode === 'selecting' || replayMode === 'active';
     const showCountdown =
       !isReplay && (visualSettings.showCountdown ?? true) && Boolean(countdownLabel);
+    let currentPriceLogoPos: { x: number; y: number } | null = null;
     if (symbolLabelMode !== 'hidden' && latestCandle) {
       const yCur = priceToY(latestCandle.close);
       if (yCur >= topPad && yCur <= topPad + mainPaneHeight) {
@@ -4303,11 +4581,12 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         occupiedBadgeYs.push(yCur);
 
         // Symbol tag immediately left of the Y-axis
+        let symX = plotWidth - 2;
         if (symbolLabelMode === 'name_value_line') {
           const symLabel = instrument.symbol;
           ctx.font = '600 10px "IBM Plex Mono", monospace';
           const symWidth = Math.max(44, ctx.measureText(symLabel).width + 12);
-          const symX = plotWidth - symWidth - 2;
+          symX = plotWidth - symWidth - 2;
           ctx.fillStyle = badgeColor;
           ctx.fillRect(symX, yCur - 10, symWidth, 20);
           ctx.fillStyle = '#FFFFFF';
@@ -4315,6 +4594,10 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ctx.textBaseline = 'middle';
           ctx.fillText(symLabel, symX + symWidth / 2, yCur);
         }
+
+        // Imperative anchor for the current instrument logo right next to the live price badge
+        const logoX = Math.max(8, symX - 22);
+        currentPriceLogoPos = { x: logoX, y: yCur - 9 };
 
         // Price + Optional Candle Countdown badge on the Y-axis
         const badgeH = showCountdown ? 30 : 20;
@@ -4337,6 +4620,16 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ctx.font = '500 9.5px "IBM Plex Mono", monospace';
           ctx.fillText(countdownLabel, plotWidth + 6, badgeTop + 22);
         }
+      }
+    }
+
+    const priceLogoEl = currentPriceLogoRef.current;
+    if (priceLogoEl) {
+      if (currentPriceLogoPos) {
+        priceLogoEl.style.opacity = '1';
+        priceLogoEl.style.transform = `translate3d(${Math.round(currentPriceLogoPos.x)}px, ${Math.round(currentPriceLogoPos.y)}px, 0)`;
+      } else {
+        priceLogoEl.style.opacity = '0';
       }
     }
 
@@ -4628,11 +4921,16 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       ctx.restore();
     }
 
-    // Subtle Vertical Purple Dashed Guideline when a Timeline Lightning (⚡) News Marker is hovered or clicked
-    if (activeTimelineNewsMarker && activeTimelineNewsMarker.x >= 0 && activeTimelineNewsMarker.x <= plotWidth) {
+    // Subtle Vertical Purple Dashed Guideline ONLY when the Current-Price Thunder (⚡) Marker is hovered/clicked
+    if (
+      activeTimelineNewsMarker &&
+      activeTimelineNewsMarker.kind === 'current_price' &&
+      activeTimelineNewsMarker.x >= 0 &&
+      activeTimelineNewsMarker.x <= plotWidth
+    ) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(168, 85, 247, 0.6)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)';
+      ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(Math.round(activeTimelineNewsMarker.x) + 0.5, topPad);
@@ -4758,7 +5056,10 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     cursorMode,
     shiftActive,
     zoomBox,
+    timelineNewsMarkers,
+    activeTimelineNewsId,
     activeTimelineNewsMarker?.x,
+    evaluatedPineScripts,
     inlineLabelEdit?.drawingId,
     hideAllDrawings,
     crosshairEnabled,
@@ -4805,11 +5106,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       return;
     }
     const hitRadius = isTouch ? 18 : 11;
-    const pt = getChartPoint(
-      x,
-      y,
-      activeTool === 'cursor' || activeTool === 'long_position' || activeTool === 'short_position'
-    );
+    const pt = getChartPoint(x, y, true);
 
     if (activeTool === 'cursor') {
       // Eraser cursor mode: clicking any drawing removes it immediately
@@ -6180,17 +6477,22 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const statusOhlc = visualSettings.statusOhlc ?? true;
   const statusBarChange = visualSettings.statusBarChange ?? true;
   const statusVolume = visualSettings.statusVolume ?? true;
+  const hasSeriesVolume = useMemo(() => seriesHasVolume(displayCandles), [displayCandles]);
+  const showVolumeLegend = statusVolume && hasSeriesVolume;
+  const isManualPriceScale = priceScaleZoom !== 1 || priceScaleOffset !== 0;
 
-  // Populate imperative OHLC/delta/volume spans synchronously before paint without React-owned Text children
-  useLayoutEffect(() => {
-    syncOhlcLegendDom(activeCandle, effectiveDisplayDecimals);
-  }, [activeCandle, effectiveDisplayDecimals, statusOhlc, statusBarChange, statusVolume]);
   const statusLastDayChange = visualSettings.statusLastDayChange ?? true;
   const isReplayMode = replayMode === 'selecting' || replayMode === 'active';
   const statusBuySell =
     !isReplayMode &&
     (visualSettings.statusBuySell ?? true) &&
     (visualSettings.tradingBuySellButtons ?? true);
+
+  // Populate imperative OHLC/delta/volume & Buy/Sell spans synchronously before paint without React-owned Text children
+  useLayoutEffect(() => {
+    syncOhlcLegendDom(activeCandle, effectiveDisplayDecimals);
+    syncBuySellDom(latestLiveBar ?? displayCandles[displayCandles.length - 1], effectiveDisplayDecimals);
+  }, [activeCandle, latestLiveBar, displayCandles, effectiveDisplayDecimals, statusOhlc, statusBarChange, statusVolume, statusBuySell]);
   const statusIndicatorTitles = visualSettings.statusIndicatorTitles ?? true;
   const statusIndicatorInputs = visualSettings.statusIndicatorInputs ?? true;
   const statusIndicatorValues = visualSettings.statusIndicatorValues ?? true;
@@ -6431,7 +6733,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 {statusBarChange && (
                   <span ref={ohlcDeltaRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                 )}
-                {statusVolume && (
+                {showVolumeLegend && (
                   <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
                     Vol{' '}
                     <span
@@ -6469,23 +6771,18 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
               className="px-1.5 py-0.5 rounded border border-[#F23645]/55 text-[#F23645] flex items-center gap-1 leading-tight"
               style={{ backgroundColor: legendAlpha > 0 ? legendBgColor : isLightChart ? 'rgba(255,255,255,0.16)' : 'rgba(19,23,34,0.18)' }}
             >
-              <span className="font-semibold text-[10.5px]">
-                {formatPrice(instrument.bid, effectiveDisplayDecimals)}
-              </span>
+              <span ref={sellPriceRef} className="font-semibold text-[10.5px]" />
               <span className="text-[8px] font-sans font-semibold tracking-wider opacity-85">SELL</span>
             </div>
             <span
+              ref={spreadBadgeRef}
               className={`text-[9.5px] px-0.5 ${isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-muted)]'}`}
-            >
-              {instrument.spread}
-            </span>
+            />
             <div
               className="px-1.5 py-0.5 rounded border border-[#2962FF]/55 text-[#2962FF] flex items-center gap-1 leading-tight"
               style={{ backgroundColor: legendAlpha > 0 ? legendBgColor : isLightChart ? 'rgba(255,255,255,0.16)' : 'rgba(19,23,34,0.18)' }}
             >
-              <span className="font-semibold text-[10.5px]">
-                {formatPrice(instrument.ask, effectiveDisplayDecimals)}
-              </span>
+              <span ref={buyPriceRef} className="font-semibold text-[10.5px]" />
               <span className="text-[8px] font-sans font-semibold tracking-wider opacity-85">BUY</span>
             </div>
           </div>
@@ -6521,7 +6818,418 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
             ))}
           </div>
         )}
+
+        {/* Active Pine Script Legend Rows (TradingView style: Hide, Settings, Source code {}, Delete, More ...) */}
+        {evaluatedPineScripts.length > 0 && (
+          <div className="flex flex-col gap-0.5 pl-1">
+            {evaluatedPineScripts.map(({ script, result }) => {
+              const menuOpen = openPineMenuId === script.id;
+              const livePriceNow =
+                liveSeriesStore?.getCurrentPrice() ??
+                displayCandles[displayCandles.length - 1]?.close ??
+                instrument.price;
+              return (
+                <div
+                  key={script.id}
+                  className={`group/pine relative pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] w-fit max-w-[95%] border transition-colors ${
+                    menuOpen
+                      ? isLightChart
+                        ? 'bg-white/95 border-[#2962FF]/70 text-[#131722] shadow-sm'
+                        : 'bg-[#181B22]/95 border-[#2962FF]/70 text-white shadow-sm'
+                      : isLightChart
+                      ? 'border-transparent hover:bg-white/92 hover:border-[#CBD5E1] text-[#1E293B]'
+                      : 'border-transparent hover:bg-[#181B22]/92 hover:border-[#363A45] text-[#E2E8F0]'
+                  } ${script.visible ? '' : 'opacity-65'}`}
+                  style={{ backgroundColor: menuOpen ? undefined : legendBgColor }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <span className="font-medium truncate">{result.shortTitle}</span>
+                  {result.subtitleParams && (
+                    <span className="font-mono text-[10px] opacity-75 truncate hidden sm:inline max-w-[380px]">
+                      {result.subtitleParams}
+                    </span>
+                  )}
+
+                  {/* TradingView Action Strip: Hide, Settings, Source Code {}, Delete, More ... */}
+                  <div
+                    className={`flex items-center gap-0.5 ml-1 shrink-0 transition-opacity ${
+                      menuOpen
+                        ? 'opacity-100'
+                        : !script.visible
+                        ? 'opacity-100'
+                        : 'opacity-0 group-hover/pine:opacity-100 focus-within:opacity-100'
+                    }`}
+                  >
+                    {onTogglePineScript && (
+                      <button
+                        type="button"
+                        aria-label={script.visible ? `Hide ${result.shortTitle}` : `Show ${result.shortTitle}`}
+                        onClick={() => onTogglePineScript(script.id)}
+                        className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/12 cursor-pointer"
+                      >
+                        {script.visible ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+
+                    {onOpenPineSettings && (
+                      <button
+                        type="button"
+                        aria-label={`Settings for ${result.shortTitle}`}
+                        onClick={() => {
+                          setOpenPineMenuId(null);
+                          onOpenPineSettings(script.id);
+                        }}
+                        className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/12 cursor-pointer ${
+                          !script.visible && !menuOpen ? 'hidden group-hover/pine:inline-flex' : 'inline-flex'
+                        }`}
+                      >
+                        <Settings className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {onOpenPineSource && (
+                      <button
+                        type="button"
+                        aria-label={`Source code for ${result.shortTitle}`}
+                        onClick={() => {
+                          setOpenPineMenuId(null);
+                          onOpenPineSource(script.id);
+                        }}
+                        className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/12 cursor-pointer ${
+                          !script.visible && !menuOpen ? 'hidden group-hover/pine:inline-flex' : 'inline-flex'
+                        }`}
+                      >
+                        <Braces className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {onRemovePineScript && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${result.shortTitle}`}
+                        onClick={() => {
+                          setOpenPineMenuId(null);
+                          onRemovePineScript(script.id);
+                        }}
+                        className={`p-0.5 rounded hover:bg-[#F23645]/15 hover:text-[#F23645] cursor-pointer ${
+                          !script.visible && !menuOpen ? 'hidden group-hover/pine:inline-flex' : 'inline-flex'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-label={`More options for ${result.shortTitle}`}
+                      aria-expanded={menuOpen}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenPineMenuId((cur) => (cur === script.id ? null : script.id));
+                      }}
+                      className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/12 cursor-pointer ${
+                        menuOpen
+                          ? 'bg-[#2962FF]/20 text-[#2962FF] inline-flex'
+                          : !script.visible
+                          ? 'hidden group-hover/pine:inline-flex'
+                          : 'inline-flex'
+                      }`}
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* TradingView-style "..." More Dropdown Menu */}
+                  {menuOpen && (
+                    <div
+                      role="menu"
+                      aria-label={`${result.shortTitle} actions`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute left-full top-0 ml-1 w-[260px] rounded-lg bg-[#181B22] text-[#E2E8F0] border border-[#2E3340] shadow-[0_18px_45px_rgba(0,0,0,0.65)] py-1.5 z-50 text-xs font-sans"
+                    >
+                      {onCreateAlertAtPrice && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPineMenuId(null);
+                            onCreateAlertAtPrice(
+                              roundPriceToDecimals(livePriceNow, instrument.decimals)
+                            );
+                          }}
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-white/8 cursor-pointer text-left"
+                        >
+                          <span className="flex items-center gap-2.5 truncate">
+                            <Bell className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span className="truncate">Add alert on {result.shortTitle}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-[#64748B] shrink-0">Alt + A</span>
+                        </button>
+                      )}
+
+                      {onReorderPineScript && (
+                        <>
+                          <div className="my-1 border-t border-[#262B36]" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenPineMenuId(null);
+                              onReorderPineScript(script.id, 'front');
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                          >
+                            <ArrowUpToLine className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span>Bring to front</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenPineMenuId(null);
+                              onReorderPineScript(script.id, 'back');
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                          >
+                            <ArrowDownToLine className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span>Send to back</span>
+                          </button>
+                        </>
+                      )}
+
+                      <div className="my-1 border-t border-[#262B36]" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenPineMenuId(null);
+                          setAboutPineScriptId(script.id);
+                        }}
+                        className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                      >
+                        <Info className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                        <span>About this script...</span>
+                      </button>
+
+                      {onOpenPineSource && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPineMenuId(null);
+                            onOpenPineSource(script.id);
+                          }}
+                          className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                        >
+                          <Braces className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                          <span>Source code...</span>
+                        </button>
+                      )}
+
+                      <div className="my-1 border-t border-[#262B36]" />
+
+                      {onDuplicatePineScript && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPineMenuId(null);
+                            onDuplicatePineScript(script.id);
+                          }}
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-white/8 cursor-pointer text-left"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Copy className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span>Copy</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-[#64748B]">Ctrl + C</span>
+                        </button>
+                      )}
+
+                      {onTogglePineScript && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPineMenuId(null);
+                            onTogglePineScript(script.id);
+                          }}
+                          className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                        >
+                          {script.visible ? (
+                            <EyeOff className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                          )}
+                          <span>{script.visible ? 'Hide' : 'Show'}</span>
+                        </button>
+                      )}
+
+                      {onRemovePineScript && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPineMenuId(null);
+                            onRemovePineScript(script.id);
+                          }}
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#F23645]/15 hover:text-[#FCA5A5] cursor-pointer text-left"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Remove</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-[#64748B]">Del</span>
+                        </button>
+                      )}
+
+                      {onOpenObjectTree && (
+                        <>
+                          <div className="my-1 border-t border-[#262B36]" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenPineMenuId(null);
+                              onOpenObjectTree();
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                          >
+                            <Layers className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span>Object tree</span>
+                          </button>
+                        </>
+                      )}
+
+                      {onOpenPineSettings && (
+                        <>
+                          <div className="my-1 border-t border-[#262B36]" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenPineMenuId(null);
+                              onOpenPineSettings(script.id);
+                            }}
+                            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-white/8 cursor-pointer text-left"
+                          >
+                            <Settings className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0" />
+                            <span>Settings...</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* About Script Compact Card (triggered from More -> About this script...) */}
+        {aboutPineScriptId && (() => {
+          const entry = evaluatedPineScripts.find((e) => e.script.id === aboutPineScriptId);
+          if (!entry) return null;
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto ml-1 mt-1 w-72 rounded-lg bg-[#181B22] text-[#F1F5F9] border border-[#2E3340] shadow-2xl p-3 space-y-1.5 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white truncate">{entry.result.title}</span>
+                <button
+                  type="button"
+                  aria-label="Close about script"
+                  onClick={() => setAboutPineScriptId(null)}
+                  className="p-0.5 rounded text-[#94A3B8] hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] text-[#94A3B8] font-mono">{entry.result.summary}</p>
+              <p className="text-[11px] text-[#CBD5E1]">
+                Overlay: {entry.script.overlay ? 'Yes' : 'No'} ·{' '}
+                {entry.script.code.split(/\r?\n/).length} lines
+              </p>
+            </div>
+          );
+        })()}
       </div>
+
+      {/* Optional Pine Script Dashboard Table Overlays (e.g. LuxAlgo Sessions Dashboard) */}
+      {evaluatedPineScripts.map(({ script, result }) => {
+        if (!script.visible || !result.ok || !result.dashboard) return null;
+        const dash = result.dashboard;
+        const posStyle: React.CSSProperties =
+          dash.position === 'bottom_left'
+            ? { left: 12, bottom: timeAxisHeight + 36 }
+            : dash.position === 'bottom_right'
+            ? { right: priceAxisWidth + 12, bottom: timeAxisHeight + 36 }
+            : { right: priceAxisWidth + 12, top: topPad + 10 };
+        const textSizeClass =
+          dash.size === 'tiny'
+            ? 'text-[9.5px]'
+            : dash.size === 'normal'
+            ? 'text-[11.5px]'
+            : dash.size === 'large' || dash.size === 'huge'
+            ? 'text-[12.5px]'
+            : 'text-[10.5px]';
+
+        return (
+          <div
+            key={`dash-${script.id}`}
+            style={posStyle}
+            className={`pointer-events-none absolute z-20 rounded bg-[#161616]/95 border border-[#2E2E2E] shadow-xl overflow-hidden ${textSizeClass}`}
+          >
+            <div className="px-2.5 py-1 text-center font-semibold text-[#DBDBDB] border-b border-[#2E2E2E]">
+              {dash.title}
+            </div>
+            <table className="border-collapse">
+              <thead>
+                <tr className="text-[#808080]">
+                  {dash.headers.map((h) => (
+                    <th
+                      key={h}
+                      className={`px-2 py-1 font-medium ${h === 'Session' ? 'text-left' : 'text-right'}`}
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {dash.rows.map((row, ri) => (
+                  <tr key={ri}>
+                    {row.map((cell, ci) => (
+                      <td
+                        key={ci}
+                        style={{
+                          color: cell.color || '#DBDBDB',
+                          backgroundColor: cell.bgColor || 'transparent',
+                        }}
+                        className={`px-2 py-0.5 font-mono ${
+                          cell.align === 'left'
+                            ? 'text-left font-sans font-semibold'
+                            : cell.align === 'center'
+                            ? 'text-center'
+                            : 'text-right'
+                        }`}
+                      >
+                        {cell.text}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
 
       {/* Subtle Kestrel Brand Watermark (Bottom-Left) */}
       <div
@@ -6776,64 +7484,272 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         </button>
       )}
 
-      {/* Bottom X-Axis Purple Lightning (⚡) News Markers & Floating "Latest updates" Card */}
+      {/* Current Instrument Logo anchored imperatively next to the Live Market Price badge (zero React commits/tick) */}
+      <div
+        ref={currentPriceLogoRef}
+        aria-hidden="true"
+        style={{
+          opacity: 0,
+          left: 0,
+          top: 0,
+          willChange: 'transform',
+        }}
+        className="pointer-events-none absolute z-10 w-[18px] h-[18px] rounded-full ring-1 ring-black/25 dark:ring-white/25 shadow-sm flex items-center justify-center bg-[#131722]/90"
+      >
+        <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={18} />
+      </div>
+
+      {/* Bottom X-Axis: Purple Thunder (Current Price) + Upcoming Economic Events (disappear once price passes line) */}
       {!readOnly && replayMode !== 'active' && timelineNewsMarkers.length > 0 && (
         <>
           {timelineNewsMarkers.map((marker) => {
             const isActive = activeTimelineNewsMarker?.id === marker.id;
+            const isFlashCurrent = marker.kind === 'current_price';
+            const isMultiEconomic = marker.kind === 'economic' && marker.items.length > 1;
+            const badgeSurface =
+              effectiveChartTheme === 'light' ? 'bg-white' : 'bg-[#131722]';
+            const ringStyle = isFlashCurrent
+              ? isActive
+                ? 'border-[#A855F7] ring-2 ring-[#A855F7]/40'
+                : 'border-[#A855F7] hover:border-[#9333EA]'
+              : marker.highestImpact === 'High'
+              ? isActive
+                ? 'border-[#F23645] ring-2 ring-[#F23645]/40'
+                : 'border-[#F23645] hover:border-[#EF4444]'
+              : marker.highestImpact === 'Medium'
+              ? isActive
+                ? 'border-[#F59E0B] ring-2 ring-[#F59E0B]/40'
+                : 'border-[#F59E0B] hover:border-[#D97706]'
+              : isActive
+              ? 'border-[#64748B] ring-2 ring-[#64748B]/40'
+              : 'border-[#64748B] hover:border-[#94A3B8]';
+            const countTextClass =
+              marker.highestImpact === 'High'
+                ? 'text-[#F23645]'
+                : marker.highestImpact === 'Medium'
+                ? 'text-[#F59E0B]'
+                : 'text-[#64748B]';
+
             return (
-              <button
+              <div
                 key={marker.id}
-                type="button"
-                aria-label={`Latest news for ${instrument.symbol}: ${marker.items[0].title}`}
                 style={{
                   left: marker.x,
-                  bottom: timeAxisHeight + 5,
+                  bottom: timeAxisHeight + 4,
                 }}
-                onMouseEnter={() => {
-                  setHoveredNewsMarkerId(marker.id);
-                  if (pinnedNewsMarkerId && pinnedNewsMarkerId !== marker.id) {
-                    setNewsSlideIdx(0);
-                  }
-                }}
-                onMouseLeave={() => {
-                  setHoveredNewsMarkerId((cur) => (cur === marker.id ? null : cur));
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setNewsSlideIdx(0);
-                  setPinnedNewsMarkerId((cur) => (cur === marker.id ? null : marker.id));
-                }}
-                className={`absolute z-20 -translate-x-1/2 w-6 h-6 rounded-full flex items-center justify-center transition-transform cursor-pointer shadow-lg border ${
-                  isActive
-                    ? 'bg-[#AB47BC] text-white border-[#F3E8FF] scale-110 ring-2 ring-[#A855F7]/40'
-                    : 'bg-[#9C27B0]/95 hover:bg-[#AB47BC] text-white border-[#E9D5FF]/40 hover:scale-105'
-                }`}
+                className="absolute z-20 -translate-x-1/2 flex flex-col items-center pointer-events-none"
               >
-                <Zap className="w-3.5 h-3.5 fill-current" />
-                {marker.items.length > 1 && (
-                  <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-0.5 rounded-full bg-[#1E222D] border border-[#A855F7] text-[8px] font-mono font-bold text-[#E9D5FF] flex items-center justify-center leading-none">
-                    {marker.items.length}
-                  </span>
-                )}
-              </button>
+                <button
+                  type="button"
+                  aria-label={
+                    isFlashCurrent
+                      ? `Current price for ${instrument.symbol}`
+                      : `Upcoming economic events (${marker.items.length})`
+                  }
+                  onMouseEnter={() => {
+                    setHoveredNewsMarkerId(marker.id);
+                    if (pinnedNewsMarkerId && pinnedNewsMarkerId !== marker.id) {
+                      setNewsSlideIdx(0);
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    setHoveredNewsMarkerId((cur) => (cur === marker.id ? null : cur));
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setNewsSlideIdx(0);
+                    setPinnedNewsMarkerId((cur) => (cur === marker.id ? null : marker.id));
+                  }}
+                  className={`pointer-events-auto relative w-6 h-6 rounded-full flex items-center justify-center transition-transform cursor-pointer shadow-md border-[1.5px] ${badgeSurface} ${ringStyle} ${
+                    isActive ? 'scale-110' : 'hover:scale-105'
+                  }`}
+                >
+                  {isFlashCurrent ? (
+                    <Zap className="w-3.5 h-3.5 text-[#A855F7]" />
+                  ) : isMultiEconomic ? (
+                    <span className={`text-[11px] font-mono font-bold leading-none ${countTextClass}`}>
+                      {marker.items.length}
+                    </span>
+                  ) : marker.currencyCode ? (
+                    <CurrencyFlagLogo code={marker.currencyCode} size={18} />
+                  ) : (
+                    <span className={`text-[10px] font-mono font-bold leading-none ${countTextClass}`}>
+                      1
+                    </span>
+                  )}
+                </button>
+              </div>
             );
           })}
 
           {activeTimelineNewsMarker && (() => {
-            const items = activeTimelineNewsMarker.items;
-            const safeIdx = Math.max(0, Math.min(items.length - 1, newsSlideIdx));
-            const currentItem = items[safeIdx];
-            const cardWidth = 304;
+            const quoteSnap = liveSeriesStore?.getQuoteSnapshot();
+            const livePrice =
+              quoteSnap?.price ??
+              displayCandles[displayCandles.length - 1]?.close ??
+              instrument.price;
+            const liveBid = quoteSnap?.bid ?? instrument.bid;
+            const liveAsk = quoteSnap?.ask ?? instrument.ask;
+            const cardWidth = 310;
             const leftClamped = Math.max(
               10,
               Math.min(plotWidth - cardWidth - 10, activeTimelineNewsMarker.x - cardWidth / 2)
             );
+
+            // A. Purple Thunder Popover -> Current Market Price + Latest Updates
+            if (activeTimelineNewsMarker.kind === 'current_price') {
+              const latestNews = activeTimelineNewsMarker.items;
+              const safeIdx = Math.max(0, Math.min(Math.max(0, latestNews.length - 1), newsSlideIdx));
+              const currentNews = latestNews[safeIdx];
+              const dayDelta =
+                instrument.prevClose > 0 ? livePrice - instrument.prevClose : instrument.change;
+              const dayPct =
+                instrument.prevClose > 0
+                  ? (dayDelta / instrument.prevClose) * 100
+                  : instrument.changePercent;
+              const isPos = dayDelta >= 0;
+
+              return (
+                <div
+                  role="dialog"
+                  aria-label="Current market price and latest updates"
+                  style={{
+                    left: leftClamped,
+                    bottom: timeAxisHeight + 36,
+                    width: cardWidth,
+                  }}
+                  onMouseEnter={() => setHoveredNewsMarkerId(activeTimelineNewsMarker.id)}
+                  onMouseLeave={() => setHoveredNewsMarkerId(null)}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="absolute z-30 rounded-lg bg-[#14171F] text-[#F1F5F9] border border-[#2C313E] border-l-[3px] border-l-[#A855F7] shadow-2xl p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Zap className="w-4 h-4 text-[#A855F7] shrink-0" />
+                      <span className="text-[13px] font-semibold text-white">Current price</span>
+                    </div>
+                    {pinnedNewsMarkerId && (
+                      <button
+                        type="button"
+                        aria-label="Close current price card"
+                        onClick={() => {
+                          setPinnedNewsMarkerId(null);
+                          setHoveredNewsMarkerId(null);
+                        }}
+                        className="p-0.5 rounded text-[#9CA3AF] hover:text-white hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Current Instrument Logo + Live Price */}
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-[#1D212C] border border-[#2C313E] px-2.5 py-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <InstrumentLogo
+                        symbol={instrument.symbol}
+                        category={instrument.category}
+                        size={22}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-bold text-white truncate">
+                          {instrument.symbol}
+                        </div>
+                        <div className="text-[10px] text-[#94A3B8] truncate">
+                          Bid {formatPrice(liveBid, instrument.decimals)} · Ask{' '}
+                          {formatPrice(liveAsk, instrument.decimals)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-sm font-mono font-bold text-white">
+                        {formatPrice(livePrice, instrument.decimals)}
+                      </div>
+                      <div
+                        className={`text-[10.5px] font-mono font-semibold ${
+                          isPos ? 'text-[#089981]' : 'text-[#F23645]'
+                        }`}
+                      >
+                        {isPos ? '+' : ''}
+                        {dayPct.toFixed(2)}%
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Latest headline if available */}
+                  {currentNews && (
+                    <div className="space-y-1 pt-1 border-t border-[#262B36]">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#94A3B8]">
+                        <span>{currentNews.relativeTime} · {currentNews.source}</span>
+                        {latestNews.length > 1 && (
+                          <div className="flex items-center gap-0.5 font-mono">
+                            <button
+                              type="button"
+                              aria-label="Previous headline"
+                              onClick={() =>
+                                setNewsSlideIdx((idx) => (idx - 1 + latestNews.length) % latestNews.length)
+                              }
+                              className="p-0.5 rounded hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <ChevronLeft className="w-3 h-3" />
+                            </button>
+                            <span>{safeIdx + 1}/{latestNews.length}</span>
+                            <button
+                              type="button"
+                              aria-label="Next headline"
+                              onClick={() => setNewsSlideIdx((idx) => (idx + 1) % latestNews.length)}
+                              className="p-0.5 rounded hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-[11.5px] font-medium text-[#E2E8F0] leading-snug line-clamp-2">
+                        {currentNews.title}
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinnedNewsMarkerId(null);
+                      setHoveredNewsMarkerId(null);
+                      onOpenAllSymbolNews?.();
+                    }}
+                    className="w-full py-1.5 px-3 rounded-md border border-[#343A47] hover:bg-white/8 text-[12px] font-medium text-[#E2E8F0] transition-colors cursor-pointer text-center"
+                  >
+                    See all updates
+                  </button>
+                </div>
+              );
+            }
+
+            // B. TradingView-Exact Upcoming Economic Events Popover Card
+            const items = activeTimelineNewsMarker.items;
+            const safeIdx = Math.max(0, Math.min(items.length - 1, newsSlideIdx));
+            const currentItem = items[safeIdx];
+            const itemCurrency =
+              resolveEventCurrencyCode(currentItem, instrument.symbol) ??
+              activeTimelineNewsMarker.currencyCode;
+            const itemTime = formatEventDateTime(currentItem.timestampSec, effectiveTimeZone);
+            const econ = currentItem.economicEvent;
+            const impact = currentItem.impact ?? econ?.impact ?? 'Low';
+            const activeBars = impact === 'High' ? 3 : impact === 'Medium' ? 2 : 1;
+            const accentBorderClass =
+              impact === 'High'
+                ? 'border-l-[#F23645]'
+                : impact === 'Medium'
+                ? 'border-l-[#F59E0B]'
+                : 'border-l-[#64748B]';
+
             return (
               <div
                 role="dialog"
-                aria-label="Latest symbol updates"
+                aria-label="Economic events"
                 style={{
                   left: leftClamped,
                   bottom: timeAxisHeight + 36,
@@ -6843,43 +7759,41 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 onMouseLeave={() => setHoveredNewsMarkerId(null)}
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="absolute z-30 rounded-md bg-[#1E222D] text-[#F1F5F9] border border-[#363A45] border-l-[3px] border-l-[#A855F7] shadow-2xl p-3 space-y-2"
+                className={`absolute z-30 rounded-lg bg-[#14171F] text-[#F1F5F9] border border-[#2C313E] border-l-[3px] ${accentBorderClass} shadow-2xl p-3.5 space-y-2.5`}
               >
+                {/* Header */}
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F1F5F9]">
-                    <Zap className="w-3.5 h-3.5 text-[#A855F7] fill-current shrink-0" />
-                    <span>Latest updates</span>
-                  </div>
-                  <div className="flex items-center gap-1">
+                  <span className="text-[14px] font-semibold text-white">Economic events</span>
+                  <div className="flex items-center gap-1 shrink-0">
                     {items.length > 1 && (
-                      <div className="flex items-center gap-0.5 text-[10px] font-mono text-[#9CA3AF]">
+                      <div className="flex items-center gap-0.5 text-[10.5px] font-mono text-[#94A3B8]">
                         <button
                           type="button"
-                          aria-label="Previous update"
+                          aria-label="Previous economic event"
                           onClick={() =>
                             setNewsSlideIdx((idx) => (idx - 1 + items.length) % items.length)
                           }
                           className="p-0.5 rounded hover:bg-white/10 hover:text-white cursor-pointer"
                         >
-                          <ChevronLeft className="w-3 h-3" />
+                          <ChevronLeft className="w-3.5 h-3.5" />
                         </button>
                         <span>
                           {safeIdx + 1}/{items.length}
                         </span>
                         <button
                           type="button"
-                          aria-label="Next update"
+                          aria-label="Next economic event"
                           onClick={() => setNewsSlideIdx((idx) => (idx + 1) % items.length)}
                           className="p-0.5 rounded hover:bg-white/10 hover:text-white cursor-pointer"
                         >
-                          <ChevronRight className="w-3 h-3" />
+                          <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     )}
                     {pinnedNewsMarkerId && (
                       <button
                         type="button"
-                        aria-label="Close latest updates card"
+                        aria-label="Close economic events card"
                         onClick={() => {
                           setPinnedNewsMarkerId(null);
                           setHoveredNewsMarkerId(null);
@@ -6892,48 +7806,73 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
-                  <span className="truncate">
-                    {currentItem.relativeTime} · {currentItem.source}
+                {/* Timestamp + TradingView 3-bar Signal Strength Indicator */}
+                <div className="flex items-center justify-between gap-2 text-[12px] text-[#94A3B8]">
+                  <span className="font-mono">
+                    {itemTime.fullDateTime}
+                    {itemTime.relative ? ` · ${itemTime.relative}` : ''}
                   </span>
-                  {currentItem.matchedKeys.length > 0 && (
-                    <span className="px-1.5 py-0.2 rounded bg-[#A855F7]/20 text-[#D8B4FE] text-[9.5px] font-mono font-semibold shrink-0">
-                      {currentItem.matchedKeys.slice(0, 2).join('/')}
-                    </span>
-                  )}
+                  <span className="inline-flex items-end gap-[2px] h-3" aria-label={`${impact} impact`}>
+                    {[1, 2, 3].map((bar) => (
+                      <span
+                        key={bar}
+                        style={{ height: `${bar * 4}px` }}
+                        className={`w-[3px] rounded-xs ${
+                          bar <= activeBars
+                            ? impact === 'High'
+                              ? 'bg-[#F23645]'
+                              : impact === 'Medium'
+                              ? 'bg-[#F59E0B]'
+                              : 'bg-[#3B82F6]'
+                            : 'bg-[#334155]'
+                        }`}
+                      />
+                    ))}
+                  </span>
                 </div>
 
-                <div className="text-[12px] font-bold uppercase leading-snug tracking-tight text-white line-clamp-3">
-                  ⚡ {currentItem.title}
+                {/* Currency Flag Logo + Event Title */}
+                <div className="flex items-center gap-2">
+                  {itemCurrency && <CurrencyFlagLogo code={itemCurrency} size={20} />}
+                  <span className="text-[13px] font-semibold text-white leading-snug line-clamp-2">
+                    {econ?.event || currentItem.title}
+                  </span>
                 </div>
 
-                <div className="pt-1 border-t border-[#2A2E39] flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinnedNewsMarkerId(null);
-                      setHoveredNewsMarkerId(null);
-                      onOpenAllSymbolNews?.();
-                    }}
-                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#A855F7] hover:text-[#C084FC] transition-colors cursor-pointer"
-                  >
-                    <span>See all</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  {currentItem.sentiment && (
-                    <span
-                      className={`text-[10px] font-medium ${
-                        currentItem.sentiment === 'Bullish'
-                          ? 'text-[#089981]'
-                          : currentItem.sentiment === 'Bearish'
-                          ? 'text-[#F23645]'
-                          : 'text-[#9CA3AF]'
-                      }`}
-                    >
-                      {currentItem.sentiment}
-                    </span>
-                  )}
+                {/* Actual / Forecast / Prior */}
+                <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11.5px]">
+                  <div>
+                    <div className="text-[#94A3B8] text-[11px]">Actual</div>
+                    <div className="font-mono font-semibold text-white mt-0.5">
+                      {econ?.actual || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#94A3B8] text-[11px]">Forecast</div>
+                    <div className="font-mono font-semibold text-[#E2E8F0] mt-0.5">
+                      {econ?.forecast || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#94A3B8] text-[11px]">Prior</div>
+                    <div className="font-mono font-semibold text-[#E2E8F0] mt-0.5">
+                      {econ?.previous || '—'}
+                    </div>
+                  </div>
                 </div>
+
+                {/* CTA button matching TradingView */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinnedNewsMarkerId(null);
+                    setHoveredNewsMarkerId(null);
+                    onOpenAllSymbolNews?.();
+                  }}
+                  className="w-full py-1.5 px-3 rounded-md border border-[#343A47] hover:bg-white/8 text-[12px] font-medium text-[#E2E8F0] transition-colors cursor-pointer text-center"
+                >
+                  See all economic events
+                </button>
               </div>
             );
           })()}
@@ -6956,7 +7895,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           onResetView={() => {
             stopInertia();
             setRightOffset(-defaultRightWhitespace);
-            setVisibleCount(85);
+            setVisibleCount(DEFAULT_VISIBLE_CANDLES);
             setPriceScaleZoom(1);
             setPriceScaleOffset(0);
             onAutoScaleChange?.(true);
@@ -7031,6 +7970,27 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         >
           No more history available
         </div>
+      )}
+
+      {/* Manual Price Scale Reset pill (appears when user dragged price axis out of auto-fit) */}
+      {isManualPriceScale && (
+        <button
+          type="button"
+          onClick={() => {
+            setPriceScaleZoom(1);
+            setPriceScaleOffset(0);
+            onAutoScaleChange?.(true);
+          }}
+          title="Reset price scale to Auto-Fit (or double-click price axis)"
+          aria-label="Reset price scale to Auto-Fit"
+          className={`absolute right-2 bottom-9 z-20 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold shadow-sm transition-colors cursor-pointer ${
+            isLightChart
+              ? 'bg-white/95 border-[#2962FF]/60 text-[#2962FF] hover:bg-[#2962FF] hover:text-white'
+              : 'bg-[var(--bg-surface)]/95 border-[#2962FF]/60 text-[#5B8DFF] hover:bg-[#2962FF] hover:text-white'
+          }`}
+        >
+          Auto
+        </button>
       )}
 
       {/* Scroll to Latest Candle button when latest bar is scrolled out of view */}

@@ -20,7 +20,7 @@ export function getDefaultVisualSettings(defaultTimezone: string): ChartVisualSe
     autoScale: true,
     chartTheme: 'light',
     timezone: defaultTimezone,
-    rightOffsetBars: 12,
+    rightOffsetBars: 8,
     favoriteTimeframes: [...DEFAULT_FAVORITE_TIMEFRAMES],
     // Symbol
     colorByPrevClose: false,
@@ -94,10 +94,10 @@ export function getDefaultVisualSettings(defaultTimezone: string): ChartVisualSe
     sessionBreaksVisible: false,
     sessionBreaksColor: '#2962FF',
     sessionBreaksStyle: 'dashed',
-    eventsEconomicVisible: false,
+    eventsEconomicVisible: true,
     eventsEconomicOnlyFuture: true,
     eventsEconomicBreaksColor: '#F59E0B',
-    eventsLatestNews: false,
+    eventsLatestNews: true,
     eventsNewsNotification: false,
   };
 }
