@@ -7,9 +7,24 @@ import { config } from '../config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+async function readSchemaSql(): Promise<string> {
+  const candidates = [
+    path.join(__dirname, 'schema.sql'),
+    path.join(process.cwd(), 'dist', 'db', 'schema.sql'),
+    path.join(process.cwd(), 'src', 'db', 'schema.sql'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return await fs.readFile(candidate, 'utf8');
+    } catch {
+      // try next path
+    }
+  }
+  throw new Error(`Could not locate schema.sql in: ${candidates.join(', ')}`);
+}
+
 export async function runMigrations(): Promise<void> {
-  const schemaPath = path.join(__dirname, 'schema.sql');
-  const sql = await fs.readFile(schemaPath, 'utf8');
+  const sql = await readSchemaSql();
   await pool.query(sql);
 
   // Bootstrap admin user if configured via env vars
