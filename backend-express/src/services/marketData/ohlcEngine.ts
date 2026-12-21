@@ -832,14 +832,61 @@ class MarketDataEngine {
       to: params.to,
     });
 
-    // If empty on initial load or scroll-left, fetch from live provider (Binance / Biquote / Twelve Data) or generate clean series
-    let dataSource = rows[0]?.dataSource ?? 'cached';
-    if (rows.length === 0) {
-      const fetched = await this.fetchExternalCandles(meta, params.timeframe, limit, params.before);
+    // Determine if latest stored bars are stale (e.g. serverless slept or gap > 1 candle)
+    const lastStoredTimeSec = rows.length > 0 ? rows[rows.length - 1].time : 0;
+    const latestStoredIsStale =
+      isLatestWindow &&
+      config.marketData.mode !== 'simulated' &&
+      !this.closedMarkets.has(meta.symbol) &&
+      (rows.length === 0 || nowSec - lastStoredTimeSec > Math.max(tfSec * 2, 120));
+
+    let dataSource = rows[rows.length - 1]?.dataSource ?? 'cached';
+    if (rows.length === 0 || latestStoredIsStale) {
+      const fetchLimit = rows.length === 0 ? limit : Math.min(limit, 300);
+      const fetched = await this.fetchExternalCandles(meta, params.timeframe, fetchLimit, params.before);
       if (fetched.length > 0) {
-        await this.persistCandles(meta.id, params.timeframe, fetched, fetched[0].dataSource || 'live');
-        rows = fetched.filter((c) => c.time >= earliestAllowedSec);
-        dataSource = fetched[0].dataSource || 'live';
+        const providerSrc = fetched[0].dataSource || 'live';
+        await this.persistCandles(meta.id, params.timeframe, fetched, providerSrc);
+        if (rows.length === 0) {
+          rows = fetched.filter((c) => c.time >= earliestAllowedSec);
+        } else {
+          // Merge freshly fetched bars with existing stored bars cleanly by timestamp
+          const mergedByTime = new Map<number, CandleDto>();
+          for (const c of rows) mergedByTime.set(c.time, c);
+          for (const c of fetched) {
+            if (c.time >= earliestAllowedSec) mergedByTime.set(c.time, c);
+          }
+          rows = [...mergedByTime.values()]
+            .sort((a, b) => a.time - b.time)
+            .slice(-limit);
+        }
+        dataSource = providerSrc;
+      }
+    }
+
+    // Align forming tip candle with current live quote so chart last bar matches Sell/Buy price
+    if (isLatestWindow && rows.length > 0 && liveQuote && liveQuote.price > 0 && !this.closedMarkets.has(meta.symbol)) {
+      const tipPrice = meta.category === 'Forex' ? liveQuote.bid : liveQuote.price;
+      const tipBucket = Math.floor(nowSec / tfSec) * tfSec;
+      const last = rows[rows.length - 1];
+      if (tipBucket === last.time) {
+        rows[rows.length - 1] = {
+          ...last,
+          high: Math.max(last.high, tipPrice),
+          low: Math.min(last.low, tipPrice),
+          close: tipPrice,
+        };
+      } else if (tipBucket > last.time && tipBucket - last.time <= tfSec * 4) {
+        rows.push({
+          time: tipBucket,
+          open: last.close,
+          high: Math.max(last.close, tipPrice),
+          low: Math.min(last.close, tipPrice),
+          close: tipPrice,
+          volume: 1,
+          dataSource: liveQuote.dataSource,
+        });
+        if (rows.length > limit) rows = rows.slice(-limit);
       }
     }
 
@@ -848,8 +895,8 @@ class MarketDataEngine {
       const last = rows[rows.length - 1];
       this.formingCandles.set(cacheKey, { ...last });
       this.latestWindowCache.set(cacheKey, { candles: rows, dataSource });
-      // Trigger low-priority background backfill for Binance crypto up to 5000 bars
-      if (KESTREL_TO_BINANCE[meta.symbol] && rows.length < 1500) {
+      // Trigger low-priority background backfill for Binance crypto up to 5000 bars (only on persistent server)
+      if (process.env.VERCEL !== '1' && KESTREL_TO_BINANCE[meta.symbol] && rows.length < 1500) {
         void this.backfillBinanceInBackground(meta, params.timeframe);
       }
     }
@@ -858,7 +905,7 @@ class MarketDataEngine {
       candles: rows,
       cacheHit: false,
       backfillStatus: 'NONE',
-      historyLimitReached: params.before !== undefined && rows.length === 0,
+      historyLimitReached: false,
       dataSource,
       stale: isStale,
       quoteAgeSeconds,
@@ -872,6 +919,9 @@ class MarketDataEngine {
     bounds: { before?: number; from?: number; to?: number }
   ): Promise<CandleDto[]> {
     const conds = ['symbol_id = $1', 'timeframe = $2'];
+    if (config.marketData.mode !== 'simulated') {
+      conds.push(`data_source <> 'simulated'`);
+    }
     const args: unknown[] = [symbolId, timeframe];
     let idx = 3;
 
@@ -1006,7 +1056,11 @@ class MarketDataEngine {
       }
     }
 
-    // 3. Clean realistic non-flat fallback candles anchored to live quote
+    // 3. Only generate synthetic fallback candles when explicitly running in simulated mode.
+    // In live mode, never fabricate fake sine-wave candles on scroll-left or provider gaps.
+    if (config.marketData.mode !== 'simulated') {
+      return [];
+    }
     const anchorPrice = this.quotes.get(meta.symbol)?.price ?? DEFAULT_PRICES[meta.symbol] ?? 100;
     const endSec =
       beforeSec !== undefined

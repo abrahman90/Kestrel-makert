@@ -8,6 +8,11 @@ import { SCHEMA_SQL } from './schemaSql.js';
 export async function runMigrations(): Promise<void> {
   await pool.query(SCHEMA_SQL);
 
+  // Clean up any previously polluted simulated bars when running in live mode
+  if (config.marketData.mode !== 'simulated') {
+    await query(`DELETE FROM candles WHERE data_source = 'simulated'`).catch(() => {});
+  }
+
   // Bootstrap admin user if configured via env vars
   if (config.adminEmail && config.adminPassword) {
     const email = config.adminEmail.toLowerCase();
