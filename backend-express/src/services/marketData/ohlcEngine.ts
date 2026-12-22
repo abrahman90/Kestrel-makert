@@ -133,6 +133,52 @@ export function roundToDecimals(val: number, decimals: number): number {
   return Math.round(val * factor) / factor;
 }
 
+const NY_WEEKEND_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  hour12: false,
+});
+
+const INTRADAY_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '30m', '1h', '4h']);
+
+/**
+ * Returns true when `epochSec` falls inside the official global weekend market closure
+ * (Friday 17:00 NY through Sunday 17:00 NY for intraday bars; Saturday for 1D bars).
+ * Crypto (24/7) is never closed.
+ */
+export function isClosedMarketWeekendBar(
+  epochSec: number,
+  category: string,
+  timeframe: Timeframe
+): boolean {
+  if (category.toLowerCase() === 'crypto') return false;
+  if (!INTRADAY_TIMEFRAMES.has(timeframe) && timeframe !== '1D') return false;
+  if (!Number.isFinite(epochSec) || epochSec <= 0) return false;
+
+  const parts = NY_WEEKEND_FMT.formatToParts(new Date(epochSec * 1000));
+  const weekday = parts.find((p) => p.type === 'weekday')?.value;
+  const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const hour = hourRaw === 24 ? 0 : hourRaw;
+
+  if (timeframe === '1D') {
+    return weekday === 'Sat';
+  }
+  if (weekday === 'Sat') return true;
+  if (weekday === 'Fri' && hour >= 17) return true;
+  if (weekday === 'Sun' && hour < 17) return true;
+  return false;
+}
+
+export function filterClosedMarketWeekendBars(
+  bars: CandleDto[],
+  category: string,
+  timeframe: Timeframe
+): CandleDto[] {
+  if (category.toLowerCase() === 'crypto' || bars.length === 0) return bars;
+  return bars.filter((b) => !isClosedMarketWeekendBar(b.time, category, timeframe));
+}
+
 export function spreadForSymbol(meta: SymbolMeta, price: number): number {
   if (meta.category === 'Forex') {
     const pip = meta.decimals === 3 ? 0.01 : 0.0001;
@@ -710,6 +756,7 @@ class MarketDataEngine {
   private alignTipWithLiveQuote(
     rows: CandleDto[],
     meta: SymbolMeta,
+    timeframe: Timeframe,
     liveQuote: LiveQuote | undefined,
     tfSec: number,
     nowSec: number,
@@ -720,6 +767,9 @@ class MarketDataEngine {
     }
     const tipPrice = meta.category === 'Forex' ? liveQuote.bid : liveQuote.price;
     const tipBucket = Math.floor(nowSec / tfSec) * tfSec;
+    if (isClosedMarketWeekendBar(tipBucket, meta.category, timeframe)) {
+      return rows;
+    }
     const out = rows.slice();
     const last = out[out.length - 1];
     if (tipBucket === last.time) {
@@ -1119,7 +1169,7 @@ class MarketDataEngine {
       const cached = this.latestWindowCache.get(cacheKey);
       if (cached && cached.candles.length > 0) {
         const sliced = cached.candles.slice(-limit).map((c) => ({ ...c }));
-        const aligned = this.alignTipWithLiveQuote(sliced, meta, liveQuote, tfSec, nowSec, limit);
+        const aligned = this.alignTipWithLiveQuote(sliced, meta, params.timeframe, liveQuote, tfSec, nowSec, limit);
         return {
           candles: aligned,
           cacheHit: true,
@@ -1157,31 +1207,49 @@ class MarketDataEngine {
       };
     }
 
-    // Query PostgreSQL
-    let rows = await this.queryStoredCandles(meta.id, params.timeframe, limit, {
-      before: params.before,
-      from: params.from ? Math.max(params.from, earliestAllowedSec) : earliestAllowedSec,
-      to: params.to,
-    });
+    // Query PostgreSQL (and strip any legacy weekend bars for non-Crypto assets)
+    let rows = filterClosedMarketWeekendBars(
+      await this.queryStoredCandles(meta.id, params.timeframe, limit, {
+        before: params.before,
+        from: params.from ? Math.max(params.from, earliestAllowedSec) : earliestAllowedSec,
+        to: params.to,
+      }),
+      meta.category,
+      params.timeframe
+    );
 
     // Determine if latest stored bars are stale (behind current candle bucket)
     const lastStoredTimeSec = rows.length > 0 ? rows[rows.length - 1].time : 0;
     const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+    const isCurrentlyWeekendClosed = isClosedMarketWeekendBar(nowSec, meta.category, params.timeframe);
     const latestStoredIsStale =
       isLatestWindow &&
       config.marketData.mode !== 'simulated' &&
       !this.closedMarkets.has(meta.symbol) &&
+      !isCurrentlyWeekendClosed &&
       (rows.length === 0 || lastStoredTimeSec < currentBucketSec);
 
     let dataSource = rows[rows.length - 1]?.dataSource ?? 'cached';
     if (rows.length === 0 || latestStoredIsStale) {
-      const fetchLimit = rows.length === 0 ? limit : Math.min(limit, 300);
-      const fetched = await this.fetchExternalCandles(meta, params.timeframe, fetchLimit, params.before);
+      // Smart delta fetch: when only a few bars are missing, fetch just the delta instead of 300 bars
+      const missingBars =
+        rows.length > 0 && lastStoredTimeSec > 0
+          ? Math.ceil((nowSec - lastStoredTimeSec) / tfSec) + 6
+          : limit;
+      const fetchLimit =
+        rows.length === 0
+          ? limit
+          : Math.min(limit, Math.max(12, Math.min(300, missingBars)));
+      const fetched = filterClosedMarketWeekendBars(
+        await this.fetchExternalCandles(meta, params.timeframe, fetchLimit, params.before),
+        meta.category,
+        params.timeframe
+      );
       if (fetched.length > 0) {
         const providerSrc = fetched[0].dataSource || 'live';
         await this.persistCandles(meta.id, params.timeframe, fetched, providerSrc);
         if (rows.length === 0) {
-          rows = fetched.filter((c) => c.time >= earliestAllowedSec);
+          rows = fetched.filter((c) => c.time >= earliestAllowedSec).slice(-limit);
         } else {
           // Merge freshly fetched bars with existing stored bars cleanly by timestamp
           const mergedByTime = new Map<number, CandleDto>();
@@ -1204,7 +1272,7 @@ class MarketDataEngine {
 
     // Align forming tip candle with current live quote so chart last bar matches Sell/Buy price
     if (isLatestWindow && rows.length > 0) {
-      rows = this.alignTipWithLiveQuote(rows, meta, liveQuote, tfSec, nowSec, limit);
+      rows = this.alignTipWithLiveQuote(rows, meta, params.timeframe, liveQuote, tfSec, nowSec, limit);
     }
 
     // Seed forming candle for live WS updates
@@ -1325,15 +1393,16 @@ class MarketDataEngine {
     }
 
     // 1b. Live keyless Biquote OHLC for Forex, Gold/Silver, Commodities & Indices
+    // Request extra raw bars so stripping closed Sat/Sun weekend bars still yields a full trading window
     if (beforeSec === undefined && biquoteClient.isConfigured() && supportsBiquoteSymbol(meta.symbol)) {
-      const bqBars = await biquoteClient.fetchOhlcCandles(
-        meta.symbol,
-        timeframe,
-        Math.min(1000, Math.max(100, limit)),
-        meta.decimals
+      const requestedRaw = Math.min(1000, Math.max(100, Math.ceil(limit * 1.45)));
+      const bqBars = filterClosedMarketWeekendBars(
+        await biquoteClient.fetchOhlcCandles(meta.symbol, timeframe, requestedRaw, meta.decimals),
+        meta.category,
+        timeframe
       );
       if (bqBars.length > 0) {
-        return bqBars;
+        return bqBars.slice(-limit);
       }
     }
 

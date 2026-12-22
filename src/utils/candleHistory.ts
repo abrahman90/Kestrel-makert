@@ -1,4 +1,52 @@
-import { Candle } from '../types/market';
+import { Candle, MarketCategory, Timeframe } from '../types/market';
+
+const NY_WEEKEND_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  hour12: false,
+});
+
+const INTRADAY_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '30m', '1h', '4h']);
+
+/**
+ * Returns true when `epochSec` falls inside the official closed-market weekend window
+ * (Friday 17:00 NY -> Sunday 17:00 NY for intraday bars; Saturday for 1D bars).
+ * Crypto (24/7) is never filtered.
+ */
+export function isClosedMarketWeekendCandle(
+  epochSec: number,
+  category: MarketCategory | string | undefined,
+  timeframe: Timeframe
+): boolean {
+  if (!category || String(category).toLowerCase() === 'crypto') return false;
+  if (!INTRADAY_TIMEFRAMES.has(timeframe) && timeframe !== '1D') return false;
+  if (!Number.isFinite(epochSec) || epochSec <= 0) return false;
+
+  const parts = NY_WEEKEND_FMT.formatToParts(new Date(epochSec * 1000));
+  const weekday = parts.find((p) => p.type === 'weekday')?.value;
+  const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const hour = hourRaw === 24 ? 0 : hourRaw;
+
+  if (timeframe === '1D') {
+    return weekday === 'Sat';
+  }
+  if (weekday === 'Sat') return true;
+  if (weekday === 'Fri' && hour >= 17) return true;
+  if (weekday === 'Sun' && hour < 17) return true;
+  return false;
+}
+
+export function filterClosedMarketWeekendCandles(
+  candles: Candle[],
+  category: MarketCategory | string | undefined,
+  timeframe: Timeframe
+): Candle[] {
+  if (!category || String(category).toLowerCase() === 'crypto' || candles.length === 0) {
+    return candles;
+  }
+  return candles.filter((c) => !isClosedMarketWeekendCandle(c.time, category, timeframe));
+}
 
 export interface MergePrependedResult {
   candles: Candle[];

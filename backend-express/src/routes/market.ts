@@ -34,7 +34,7 @@ marketRouter.get(
       .map((s) => s.trim())
       .filter(Boolean);
     if (symbols.length > 0) {
-      await marketDataEngine.refreshQuotesForSymbols(symbols, 650);
+      await marketDataEngine.refreshQuotesForSymbols(symbols, 350);
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json(marketDataEngine.getQuotes(symbols));
@@ -73,7 +73,7 @@ marketRouter.get(
     const maxHistoryBars = maxHistoryBarsForPlan(req.user?.planTier);
     const isLatestWindow = before === undefined && from === undefined && to === undefined;
     if (isLatestWindow) {
-      await marketDataEngine.refreshQuotesForSymbols([symbol], 650);
+      await marketDataEngine.refreshQuotesForSymbols([symbol], 350);
     }
 
     const result = await marketDataEngine.getCandles({

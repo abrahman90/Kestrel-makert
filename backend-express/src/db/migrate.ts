@@ -13,6 +13,31 @@ export async function runMigrations(): Promise<void> {
     await query(`DELETE FROM candles WHERE data_source = 'simulated'`).catch(() => {});
   }
 
+  // Strip closed-market weekend bars (Fri 17:00 NY -> Sun 17:00 NY) for non-Crypto assets
+  // so Forex/Metals/Indices charts match TradingView without flat 48-hour weekend plateaus
+  await query(
+    `DELETE FROM candles c
+     USING symbols s
+     WHERE c.symbol_id = s.id
+       AND UPPER(s.asset_class) <> 'CRYPTO'
+       AND (
+         (
+           c.timeframe IN ('1m', '5m', '15m', '30m', '1h', '4h')
+           AND (
+             (EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 5
+               AND EXTRACT(HOUR FROM c.open_time AT TIME ZONE 'America/New_York') >= 17)
+             OR EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 6
+             OR (EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 0
+               AND EXTRACT(HOUR FROM c.open_time AT TIME ZONE 'America/New_York') < 17)
+           )
+         )
+         OR (
+           c.timeframe = '1D'
+           AND EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 6
+         )
+       )`
+  ).catch(() => {});
+
   // Bootstrap admin user if configured via env vars
   if (config.adminEmail && config.adminPassword) {
     const email = config.adminEmail.toLowerCase();

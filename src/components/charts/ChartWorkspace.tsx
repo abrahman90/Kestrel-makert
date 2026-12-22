@@ -173,7 +173,7 @@ import {
   normalizeSettingsTimezone,
   resolveEffectiveTimeZone,
 } from '../../utils/chartTimezones';
-import { mergePrependedCandles } from '../../utils/candleHistory';
+import { filterClosedMarketWeekendCandles, mergePrependedCandles } from '../../utils/candleHistory';
 import { getDefaultAlertCondition } from '../../utils/alertHelpers';
 
 function toBackendDrawingPoints(
@@ -1571,7 +1571,9 @@ export function ChartWorkspace({
       onPagePrepended: (olderCandles, nextState, limitBars) => {
         if (!store.matchesContext(ctx)) return 0;
         const latestSnapshot = store.getCandles();
-        const merged = mergePrependedCandles(olderCandles, latestSnapshot);
+        const cat = activeInstrumentRef.current?.category;
+        const cleanedOlder = filterClosedMarketWeekendCandles(olderCandles, cat, ctx.timeframe);
+        const merged = mergePrependedCandles(cleanedOlder, latestSnapshot);
         if (merged.prependedCount === 0) return 0;
 
         const capped =
@@ -1702,10 +1704,15 @@ export function ChartWorkspace({
             usableCached = cached.candles;
           }
         }
-        const mergedSeries = usableCached
+        const inst = activeInstrumentRef.current;
+        const rawMerged = usableCached
           ? mergeLatestWindowWithCached(res.candles, usableCached, maxBars)
           : res.candles;
-        const inst = activeInstrumentRef.current;
+        const mergedSeries = filterClosedMarketWeekendCandles(
+          rawMerged,
+          inst?.category,
+          ctx.timeframe
+        );
         const quoteHint =
           inst && inst.symbol === ctx.symbol
             ? { bid: inst.bid, ask: inst.ask }
@@ -3391,8 +3398,19 @@ export function ChartWorkspace({
     instrument.category === 'Crypto' ||
     instrument.providerName?.toLowerCase() === 'biquote' ||
     instrument.dataSource?.toLowerCase() === 'biquote';
+  const lastUpdatedAgeMs = instrument.lastUpdatedAt
+    ? Math.max(0, Date.now() - Date.parse(instrument.lastUpdatedAt))
+    : Number.POSITIVE_INFINITY;
+  const hasFreshDirectLiveFeed =
+    instrument.dataStatus === 'LIVE' &&
+    !candlesStale &&
+    ((typeof instrument.quoteAgeSeconds === 'number' && instrument.quoteAgeSeconds <= 15) ||
+      lastUpdatedAgeMs <= 15_000);
+
   const dataState: MarketDataState = instrument.dataStatus
-    ? !wsConnected && (instrument.dataStatus === 'LIVE' || instrument.dataStatus === 'DELAYED')
+    ? !wsConnected &&
+      !hasFreshDirectLiveFeed &&
+      (instrument.dataStatus === 'LIVE' || instrument.dataStatus === 'DELAYED')
       ? candlesStale
         ? 'STALE'
         : 'DELAYED'
@@ -3409,7 +3427,7 @@ export function ChartWorkspace({
     ? 'SIMULATED'
     : candlesStale || instrument.dataSource?.toLowerCase().includes('stale')
     ? 'STALE'
-    : !wsConnected
+    : !wsConnected && !hasFreshDirectLiveFeed
     ? 'DELAYED'
     : isRealtimeStreamProvider
     ? 'LIVE'

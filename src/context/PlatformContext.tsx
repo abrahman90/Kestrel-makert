@@ -1536,36 +1536,52 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
     connectDirectBinanceWs();
 
+    let activeLoopTimer: number | null = null;
+
+    const scheduleNextActivePoll = (delayMs: number) => {
+      if (disposed) return;
+      if (activeLoopTimer !== null) {
+        window.clearTimeout(activeLoopTimer);
+      }
+      activeLoopTimer = window.setTimeout(pollActiveQuote, delayMs);
+    };
+
     const pollActiveQuote = () => {
-      if (disposed || activePollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      if (disposed || activePollInFlight) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        scheduleNextActivePoll(1_500);
+        return;
+      }
       const activeSym = selectedSymbolRef.current;
-      if (!activeSym) return;
+      if (!activeSym) {
+        scheduleNextActivePoll(500);
+        return;
+      }
       // Skip redundant REST poll for crypto when direct Binance WS is actively streaming (<3s old)
       const lastDirect = directBinanceLastMs.get(activeSym) ?? 0;
-      if (Date.now() - lastDirect < 3_000) return;
+      if (Date.now() - lastDirect < 3_000) {
+        scheduleNextActivePoll(1_000);
+        return;
+      }
 
       activePollInFlight = true;
       kestrelApi
         .getQuotes([activeSym])
         .then((quotes) => {
           if (disposed || quotes.length === 0) return;
-          const nowSec = Math.floor(Date.now() / 1000);
-          const fresh = quotes[0];
+          const nowMs = Date.now();
+          const nowSec = Math.floor(nowMs / 1000);
+          const fresh = {
+            ...quotes[0],
+            lastUpdatedAt: new Date(nowMs).toISOString(),
+            quoteAgeSeconds: 0,
+          };
           emitLiveTick(fresh, nowSec);
           setInstruments((prev) => {
             if (prev.length === 0) return prev;
             const idx = prev.findIndex((i) => i.symbol === fresh.symbol);
             if (idx < 0) return prev;
             const cur = prev[idx];
-            if (
-              cur.price === fresh.price &&
-              cur.bid === fresh.bid &&
-              cur.ask === fresh.ask &&
-              cur.prevClose === fresh.prevClose &&
-              cur.changePercent === fresh.changePercent
-            ) {
-              return prev;
-            }
             const next = prev.slice();
             next[idx] = { ...cur, ...fresh };
             return next;
@@ -1574,6 +1590,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {})
         .finally(() => {
           activePollInFlight = false;
+          scheduleNextActivePoll(450);
         });
     };
 
@@ -1612,14 +1629,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         });
     };
 
-    // Immediate first active quote fetch + 1s active chart cadence + 4s full watchlist cadence
+    // Immediate first active quote fetch + continuous 450ms smart loop + 4s full watchlist cadence
     pollActiveQuote();
-    const activeTimer = window.setInterval(pollActiveQuote, 1_000);
     const allTimer = window.setInterval(pollAllWatchlist, 4_000);
 
     return () => {
       disposed = true;
-      window.clearInterval(activeTimer);
+      if (activeLoopTimer !== null) {
+        window.clearTimeout(activeLoopTimer);
+      }
       window.clearInterval(allTimer);
       if (binanceReconnectTimer !== null) {
         window.clearTimeout(binanceReconnectTimer);
@@ -1633,6 +1651,34 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [authUser, wsConnected]);
+
+  // Trigger an immediate live quote fetch whenever the user switches symbols while WS is offline
+  useEffect(() => {
+    if (!authUser || wsConnected || !selectedSymbol) return;
+    let cancelled = false;
+    kestrelApi
+      .getQuotes([selectedSymbol])
+      .then((quotes) => {
+        if (cancelled || quotes.length === 0) return;
+        const nowMs = Date.now();
+        const fresh = {
+          ...quotes[0],
+          lastUpdatedAt: new Date(nowMs).toISOString(),
+          quoteAgeSeconds: 0,
+        };
+        setInstruments((prev) => {
+          const idx = prev.findIndex((i) => i.symbol === fresh.symbol);
+          if (idx < 0) return prev;
+          const next = prev.slice();
+          next[idx] = { ...prev[idx], ...fresh };
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, wsConnected, selectedSymbol]);
 
   const refreshMarketData = useCallback(async () => {
     const [symbolsRes, newsRes, calRes, summaryRes, holdingsRes, txRes] = await Promise.allSettled([

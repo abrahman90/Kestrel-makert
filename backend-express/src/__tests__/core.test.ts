@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { MemoryLruCache, SlidingWindowLimiter, WsTicketStore } from '../cache/memoryStore.js';
 import { signAccessToken, verifyAccessToken } from '../middleware/auth.js';
 import { evaluateAlertCondition } from '../services/marketData/alertEngine.js';
-import { generateRealisticCandles } from '../services/marketData/ohlcEngine.js';
+import {
+  filterClosedMarketWeekendBars,
+  generateRealisticCandles,
+  isClosedMarketWeekendBar,
+} from '../services/marketData/ohlcEngine.js';
 import { buildAlertEmailHtml, escapeHtml } from '../services/emailService.js';
 
 describe('backend-express core units', () => {
@@ -84,5 +88,31 @@ describe('backend-express core units', () => {
     });
     assert.ok(mail.subject.includes('EUR/USD'));
     assert.ok(mail.html.includes('/chart?screen=charts&amp;symbol=EUR%2FUSD'));
+  });
+
+  it('strips closed-market weekend bars (Fri 17:00 NY -> Sun 17:00 NY) for Forex/Metals while keeping Crypto 24/7', () => {
+    const friOpen = Math.floor(Date.parse('2026-12-04T21:45:00Z') / 1000);
+    const satNoon = Math.floor(Date.parse('2026-12-05T12:00:00Z') / 1000);
+    const sunMorning = Math.floor(Date.parse('2026-12-06T04:00:00Z') / 1000);
+    const sunOpen = Math.floor(Date.parse('2026-12-06T22:00:00Z') / 1000);
+
+    assert.equal(isClosedMarketWeekendBar(friOpen, 'Forex', '15m'), false);
+    assert.equal(isClosedMarketWeekendBar(satNoon, 'Forex', '15m'), true);
+    assert.equal(isClosedMarketWeekendBar(sunMorning, 'Forex', '15m'), true);
+    assert.equal(isClosedMarketWeekendBar(sunOpen, 'Forex', '15m'), false);
+    assert.equal(isClosedMarketWeekendBar(satNoon, 'Crypto', '15m'), false);
+
+    const bars = [friOpen, satNoon, sunMorning, sunOpen].map((time) => ({
+      time,
+      open: 1.29,
+      high: 1.291,
+      low: 1.289,
+      close: 1.29,
+      volume: 10,
+    }));
+    assert.deepEqual(
+      filterClosedMarketWeekendBars(bars, 'Forex', '15m').map((b) => b.time),
+      [friOpen, sunOpen]
+    );
   });
 });
