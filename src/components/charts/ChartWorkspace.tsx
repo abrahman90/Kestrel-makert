@@ -106,6 +106,7 @@ import { DrawingTemplateManager } from './DrawingTemplateManager';
 import { DrawingToolbar } from './DrawingToolbar';
 import { DrawingToolHelpModal } from './DrawingToolHelpModal';
 import { FavoriteDrawingToolbar } from './FavoriteDrawingToolbar';
+import { MobileChartControls } from './MobileChartControls';
 import {
   DrawableToolId,
   loadFavoriteDrawingTools,
@@ -3421,8 +3422,8 @@ export function ChartWorkspace({
         isFullscreen ? 'fixed inset-0 z-50 h-screen' : 'h-full'
       } overflow-hidden`}
     >
-      {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR */}
-      <div className="h-[46px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1.5 z-30">
+      {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR (Desktop & Tablet) */}
+      <div className="hidden sm:flex h-[46px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {/* TradingView-Style Top-Left User Avatar & Workspace Menu */}
           <ProfileWorkspaceMenu
@@ -4139,7 +4140,46 @@ export function ChartWorkspace({
             )}
           </div>
 
-          {/* BOTTOM RANGE, GO-TO-DATE, SCALE & TIMEZONE CLOCK BAR */}
+          {/* MOBILE TRADINGVIEW CHART ACTION BAR + INTERVAL & DRAWINGS BOTTOM SHEETS */}
+          <MobileChartControls
+            symbol={instrument.symbol}
+            timeframe={timeframe}
+            activeRange={activeRange}
+            activeTool={activeTool}
+            favoriteTools={favoriteDrawingTools}
+            showFavoritesBar={showFavoritesBar}
+            canUndo={canUndo}
+            canRedo={canRedo}
+            drawingCount={activeDrawings.length}
+            theme={theme}
+            onOpenSymbolSearch={() => {
+              emptyLayoutModeRef.current = false;
+              setIsSearchModalOpen(true);
+            }}
+            onSelectTimeframe={(tf) => {
+              setActiveRange(null);
+              setTimeframe(tf);
+            }}
+            onSelectRange={handleSelectRange}
+            onSelectTool={(tool) => {
+              if (zoomMode) setZoomMode(false);
+              handleSelectTool(tool);
+            }}
+            onToggleFavoriteTool={handleToggleFavoriteTool}
+            onToggleFavoritesBar={handleToggleFavoritesBar}
+            onOpenToolHelp={(toolId) => setHelpModalToolId(toolId)}
+            onOpenIndicators={() => setIndicatorsModalOpen(true)}
+            onOpenSettings={() => setSettingsModalOpen(true)}
+            onCreateAlert={() => openCreateAlertModal(instrument.symbol)}
+            onToggleReplay={handleToggleReplay}
+            onToggleTheme={toggleTheme}
+            onTakeScreenshot={handleDownloadChartImage}
+            onRemoveAllDrawings={() => setConfirmRemoveAllOpen(true)}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+          />
+
+          {/* BOTTOM RANGE, GO-TO-DATE, SCALE & TIMEZONE CLOCK BAR (Desktop & Tablet) */}
           <ChartBottomBar
             activeRange={activeRange}
             onSelectRange={handleSelectRange}

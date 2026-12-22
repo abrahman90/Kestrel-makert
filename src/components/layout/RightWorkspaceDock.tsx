@@ -490,7 +490,7 @@ export function RightWorkspaceDock({
     }`;
 
   return (
-    <div className="relative flex shrink-0 h-full z-40">
+    <div className="hidden sm:flex relative shrink-0 h-full z-40">
       {/* SLIDE-OVER UTILITY DRAWER (Pine Editor / Community / Notifications / Chats / Help) */}
       {activeDrawer && (
         <aside

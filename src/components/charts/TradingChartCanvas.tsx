@@ -1865,7 +1865,9 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ? (dayDelta / instrument.prevClose) * 100
           : instrument.changePercent;
       ohlcDayChangeRef.current.textContent = `Day ${dayDelta >= 0 ? '+' : ''}${dayDelta.toFixed(dec)} (${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%)`;
-      ohlcDayChangeRef.current.className = dayDelta >= 0 ? 'text-[#089981]' : 'text-[#F23645]';
+      ohlcDayChangeRef.current.className = `hidden sm:inline ${
+        dayDelta >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
+      }`;
     }
   };
 
@@ -6695,28 +6697,28 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           }`}
           style={{ backgroundColor: legendBgColor }}
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
             {statusLogo && (
               <InstrumentLogo symbol={instrument.symbol} category={instrument.category} size={18} />
             )}
             <span
-              className={`font-sans font-semibold text-[12px] ${
+              className={`font-sans font-semibold text-[13px] sm:text-[12px] truncate ${
                 isLightChart ? 'text-[#131722]' : 'text-[var(--text-primary)]'
               }`}
             >
               {statusTitleText}
             </span>
-            <span className={isLightChart ? 'text-[#8C93A4]' : 'text-[var(--text-muted)]'}>·</span>
+            <span className={`hidden sm:inline ${isLightChart ? 'text-[#8C93A4]' : 'text-[var(--text-muted)]'}`}>·</span>
             <span
-              className={`font-mono font-semibold text-[11px] ${
+              className={`hidden sm:inline font-mono font-semibold text-[11px] ${
                 isLightChart ? 'text-[#131722]' : 'text-[var(--text-primary)]'
               }`}
             >
               {formatTimeframeShortLabel(timeframe)}
             </span>
-            <span className={isLightChart ? 'text-[#8C93A4]' : 'text-[var(--text-muted)]'}>·</span>
+            <span className={`hidden sm:inline ${isLightChart ? 'text-[#8C93A4]' : 'text-[var(--text-muted)]'}`}>·</span>
             <span
-              className={`font-sans font-medium text-[10.5px] ${
+              className={`hidden sm:inline font-sans font-medium text-[10.5px] ${
                 isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'
               }`}
             >
@@ -6734,13 +6736,13 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${unifiedStatusStyle[unifiedStatus.tone].dot}`}
               />
-              {unifiedStatus.label}
+              <span className="hidden sm:inline">{unifiedStatus.label}</span>
             </span>
           )}
 
           {showCountdownBadge && countdownLabel && (
             <span
-              className={`inline-flex items-center gap-1 px-1 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+              className={`hidden sm:inline-flex items-center gap-1 px-1 py-0.5 rounded text-[10px] font-mono tabular-nums ${
                 isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'
               }`}
             >
@@ -6752,20 +6754,21 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
 
           {activeCandle &&
             (statusOhlc || statusBarChange || statusVolume || statusLastDayChange || compareInstrument) && (
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] sm:text-[11px] font-mono tabular-nums w-full sm:w-auto">
                 {statusOhlc && (
                   <>
-                    <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
+                    <span className={`hidden sm:inline ${isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}`}>
                       O <span ref={ohlcOpenRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                     </span>
-                    <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
+                    <span className={`hidden sm:inline ${isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}`}>
                       H <span ref={ohlcHighRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                     </span>
-                    <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
+                    <span className={`hidden sm:inline ${isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}`}>
                       L <span ref={ohlcLowRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                     </span>
                     <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
-                      C <span ref={ohlcCloseRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
+                      <span className="hidden sm:inline">C </span>
+                      <span ref={ohlcCloseRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                     </span>
                   </>
                 )}
@@ -6773,7 +6776,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                   <span ref={ohlcDeltaRef} className={isUpBar ? 'text-[#089981]' : 'text-[#F23645]'} />
                 )}
                 {showVolumeLegend && (
-                  <span className={isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}>
+                  <span className={`hidden sm:inline ${isLightChart ? 'text-[#4A5060]' : 'text-[var(--text-secondary)]'}`}>
                     Vol{' '}
                     <span
                       ref={ohlcVolRef}
@@ -6784,7 +6787,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 {statusLastDayChange && (
                   <span
                     ref={ohlcDayChangeRef}
-                    className={instrument.change >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}
+                    className={`hidden sm:inline ${instrument.change >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}`}
                   />
                 )}
                 {compareInstrument && (

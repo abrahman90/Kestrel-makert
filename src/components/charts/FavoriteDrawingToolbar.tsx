@@ -18,13 +18,18 @@ interface BarPosition {
   y: number;
 }
 
-const DEFAULT_POS: BarPosition = { x: 20, y: 64 };
+function getDefaultPos(): BarPosition {
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    return { x: Math.max(12, Math.round(window.innerWidth * 0.42)), y: 68 };
+  }
+  return { x: 20, y: 64 };
+}
 
 function loadBarPosition(): BarPosition {
-  if (typeof window === 'undefined') return DEFAULT_POS;
+  if (typeof window === 'undefined') return getDefaultPos();
   try {
     const raw = window.localStorage.getItem(FAVORITES_BAR_POS_STORAGE_KEY);
-    if (!raw) return DEFAULT_POS;
+    if (!raw) return getDefaultPos();
     const parsed = JSON.parse(raw);
     if (
       parsed &&
@@ -38,7 +43,7 @@ function loadBarPosition(): BarPosition {
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_POS;
+  return getDefaultPos();
 }
 
 export function FavoriteDrawingToolbar({
@@ -67,8 +72,10 @@ export function FavoriteDrawingToolbar({
       if (!el || !parent) return;
       const pRect = parent.getBoundingClientRect();
       const bRect = el.getBoundingClientRect();
-      const maxX = Math.max(8, pRect.width - bRect.width - 84);
-      const maxY = Math.max(8, pRect.height - bRect.height - 44);
+      const rightPad = pRect.width < 520 ? 64 : 84;
+      const bottomPad = pRect.width < 520 ? 36 : 44;
+      const maxX = Math.max(8, pRect.width - bRect.width - rightPad);
+      const maxY = Math.max(8, pRect.height - bRect.height - bottomPad);
       setPos((prev) => {
         const nx = Math.max(8, Math.min(maxX, prev.x));
         const ny = Math.max(8, Math.min(maxY, prev.y));
@@ -89,8 +96,8 @@ export function FavoriteDrawingToolbar({
       if (!el || !parent) return;
       const pRect = parent.getBoundingClientRect();
       const bRect = el.getBoundingClientRect();
-      const maxX = Math.max(8, pRect.width - bRect.width - 12);
-      const maxY = Math.max(8, pRect.height - bRect.height - 36);
+      const maxX = Math.max(8, pRect.width - bRect.width - 10);
+      const maxY = Math.max(8, pRect.height - bRect.height - 28);
       const nx = Math.max(8, Math.min(maxX, e.clientX - pRect.left - dragOffsetRef.current.dx));
       const ny = Math.max(8, Math.min(maxY, e.clientY - pRect.top - dragOffsetRef.current.dy));
       setPos({ x: Math.round(nx), y: Math.round(ny) });
@@ -100,9 +107,11 @@ export function FavoriteDrawingToolbar({
     };
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [isDragging]);
 
@@ -121,14 +130,14 @@ export function FavoriteDrawingToolbar({
     <div
       ref={wrapperRef}
       style={{ left: pos.x, top: pos.y }}
-      className="hidden sm:block absolute z-20 select-none"
+      className="block absolute z-20 select-none max-w-[calc(100%-76px)]"
     >
       <div
         role="toolbar"
         aria-label="Favorite drawing tools"
-        className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-[#131722]/95 border border-[#2A2E39] shadow-[0_8px_28px_rgba(0,0,0,0.48)]"
+        className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-[#131722]/95 border border-[#2A2E39] shadow-[0_8px_24px_rgba(0,0,0,0.48)] overflow-x-auto no-scrollbar"
       >
-        {/* 6-dot Drag Handle (matching TradingView floating Favorites pill) */}
+        {/* 6-dot Drag Handle (mouse + touch draggable) */}
         <button
           type="button"
           aria-label="Drag favorite drawing tools toolbar"
@@ -142,8 +151,9 @@ export function FavoriteDrawingToolbar({
             };
             setIsDragging(true);
             e.preventDefault();
+            e.stopPropagation();
           }}
-          className={`w-5 h-8 flex items-center justify-center rounded-md text-[#64748B] hover:text-[#CBD5E1] transition-colors shrink-0 ${
+          className={`w-5 h-8 flex items-center justify-center rounded-md text-[#64748B] hover:text-[#CBD5E1] transition-colors shrink-0 touch-none ${
             isDragging ? 'cursor-grabbing text-white' : 'cursor-grab'
           }`}
         >

@@ -20,6 +20,13 @@ import { AuthGate } from './components/auth/AuthGate';
 import { Layout } from './components/layout/Layout';
 import { TopNavBar } from './components/layout/TopNavBar';
 import { RightWorkspaceDock } from './components/layout/RightWorkspaceDock';
+import {
+  MobileBottomNav,
+  MobileMenuView,
+  MobileTabId,
+  MobileWatchlistView,
+  screenToMobileTab,
+} from './components/layout/MobileWorkspaceShell';
 import { CreateAlertModal, GlobalSearchModal } from './components/layout/GlobalModals';
 import { ToastContainer } from './components/ui/DesignSystem';
 import { KestrelLoader } from './components/ui/KestrelLoader';
@@ -193,12 +200,15 @@ function ChartWorkspaceRoute() {
     completeAuth,
     activeScreen,
     setActiveScreen,
+    setSelectedSymbol,
+    unreadNotifications,
     toasts,
     dismissToast,
   } = usePlatform();
   const [chartRightPanelOpen, setChartRightPanelOpen] = useState(true);
   const [chartRightPanelTab, setChartRightPanelTab] = useState<'market' | 'objects'>('market');
   const [chartDrawingCount, setChartDrawingCount] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     setActiveScreen('charts');
@@ -243,19 +253,56 @@ function ChartWorkspaceRoute() {
   }
 
   const openAdminHandler = isAdminUser(authUser) ? () => navigate('/admin') : undefined;
+  const activeMobileTab = screenToMobileTab(activeScreen, mobileMenuOpen);
+
+  const handleSelectMobileTab = (tab: MobileTabId) => {
+    if (tab === 'menu') {
+      setMobileMenuOpen(true);
+      return;
+    }
+    setMobileMenuOpen(false);
+    if (tab === 'watchlist') setActiveScreen('watchlists');
+    else if (tab === 'chart') setActiveScreen('charts');
+    else if (tab === 'explore') setActiveScreen('markets');
+    else if (tab === 'community') setActiveScreen('news');
+  };
 
   return (
-    <div className="h-screen w-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
-      {/* Main Workspace Column: Pure TradingView Chart on 'charts'; slim TopNavBar on secondary screens */}
+    <div className="h-[100dvh] w-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+      {/* Main Workspace Column: Full-bleed TradingView Chart on mobile & desktop */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {activeScreen !== 'charts' && (
-          <TopNavBar onOpenAdmin={openAdminHandler} />
+          <div className="hidden sm:block shrink-0">
+            <TopNavBar onOpenAdmin={openAdminHandler} />
+          </div>
         )}
+
+        {/* Mobile-Only Native TradingView Watchlist & Menu Views */}
+        {mobileMenuOpen ? (
+          <div className="sm:hidden flex-1 min-h-0 overflow-hidden">
+            <MobileMenuView
+              onNavigate={(sec) => {
+                setMobileMenuOpen(false);
+                setActiveScreen(sec);
+              }}
+              onOpenAdmin={openAdminHandler}
+            />
+          </div>
+        ) : activeScreen === 'watchlists' ? (
+          <div className="sm:hidden flex-1 min-h-0 overflow-hidden">
+            <MobileWatchlistView
+              onSelectSymbolAndChart={(sym) => {
+                setSelectedSymbol(sym);
+                setActiveScreen('charts');
+              }}
+            />
+          </div>
+        ) : null}
 
         <main
           className={`flex-1 min-w-0 min-h-0 ${
-            activeScreen === 'charts' ? 'overflow-hidden' : 'overflow-y-auto'
-          }`}
+            mobileMenuOpen || activeScreen === 'watchlists' ? 'hidden sm:block' : ''
+          } ${activeScreen === 'charts' ? 'overflow-hidden' : 'overflow-y-auto'}`}
         >
           <WorkspaceRouter
             chartRightPanelOpen={chartRightPanelOpen}
@@ -265,9 +312,16 @@ function ChartWorkspaceRoute() {
             onOpenAdmin={openAdminHandler}
           />
         </main>
+
+        {/* TradingView-style 5-Tab Bottom Navigation Bar on Smartphones */}
+        <MobileBottomNav
+          activeTab={activeMobileTab}
+          unreadCount={unreadNotifications}
+          onSelectTab={handleSelectMobileTab}
+        />
       </div>
 
-      {/* TradingView-style Far-Right Vertical Icon Dock + Products Menu + Tool Drawers */}
+      {/* TradingView-style Far-Right Vertical Icon Dock + Products Menu + Tool Drawers (Desktop/Tablet) */}
       <RightWorkspaceDock
         chartRightPanelOpen={chartRightPanelOpen}
         chartRightPanelTab={chartRightPanelTab}

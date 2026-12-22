@@ -937,8 +937,8 @@ export function DrawingToolbar({
         )}
       </div>
 
-      {/* MOBILE BOTTOM COLLAPSIBLE DRAWING BAR */}
-      <div className="sm:hidden fixed bottom-2 left-2 right-2 z-40">
+      {/* Mobile drawing UI is provided cleanly by MobileChartControls bottom sheet */}
+      <div className="hidden">
         {mobileDrawerOpen && (
           <div className="mb-2 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl overflow-hidden max-h-[62vh] flex flex-col">
             <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] flex items-center justify-between">
