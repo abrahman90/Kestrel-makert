@@ -765,9 +765,13 @@ export function ChartWorkspace({
   layoutAutoSaveRef.current = layoutAutoSave;
   const emptyLayoutModeRef = useRef<boolean>(false);
 
-  const validSymbolSet = useMemo(
-    () => new Set(instruments.map((i) => i.symbol)),
+  const symbolListKey = useMemo(
+    () => instruments.map((i) => i.symbol).join(','),
     [instruments]
+  );
+  const validSymbolSet = useMemo(
+    () => new Set(symbolListKey ? symbolListKey.split(',') : []),
+    [symbolListKey]
   );
 
   const [visualSettings, setVisualSettings] = useState<ChartVisualSettings>(() =>
@@ -896,9 +900,16 @@ export function ChartWorkspace({
     [validSymbolSet, setSelectedSymbol, setTimeframe, settings.timezone]
   );
 
-  // Bootstrap layouts & restore user's last-opened layout on login / refresh
+  const hydrateFromLayoutRef = useRef(hydrateFromLayout);
+  hydrateFromLayoutRef.current = hydrateFromLayout;
+  const layoutBootstrapStartedRef = useRef(false);
+
+  // Bootstrap layouts & restore user's last-opened layout ONCE on login / refresh
+  // (never cancelled by live price ticks updating `instruments`)
+  const hasInstruments = instruments.length > 0;
   useEffect(() => {
-    if (instruments.length === 0 || layoutHydratedRef.current) return;
+    if (!hasInstruments || layoutHydratedRef.current || layoutBootstrapStartedRef.current) return;
+    layoutBootstrapStartedRef.current = true;
     let cancelled = false;
     setLayoutsListLoading(true);
 
@@ -921,11 +932,11 @@ export function ChartWorkspace({
         if (targetId && !cancelled) {
           const full = await kestrelApi.getLayout(targetId);
           if (!cancelled) {
-            hydrateFromLayout(full);
+            hydrateFromLayoutRef.current(full);
           }
         }
       } catch {
-        // Keep workspace usable even if layout fetch temporarily fails
+        layoutBootstrapStartedRef.current = false;
       } finally {
         if (!cancelled) setLayoutsListLoading(false);
       }
@@ -934,7 +945,7 @@ export function ChartWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [instruments.length, hydrateFromLayout]);
+  }, [hasInstruments]);
 
   // Keep layoutPairs & per-pair timeframe in sync as the user switches symbols or timeframes
   useEffect(() => {
@@ -1013,15 +1024,31 @@ export function ChartWorkspace({
     }
   }, []);
 
+  const ensureActiveLayoutId = useCallback(async (): Promise<{ id: string; version: number }> => {
+    if (activeLayoutIdRef.current) {
+      return { id: activeLayoutIdRef.current, version: layoutVersionRef.current };
+    }
+    const lastOpened = await kestrelApi.getLastOpenedLayout();
+    const full = await kestrelApi.getLayout(lastOpened.layoutId);
+    setActiveLayoutId(full.id);
+    activeLayoutIdRef.current = full.id;
+    setLayoutName(full.name);
+    layoutNameRef.current = full.name;
+    setLayoutVersion(full.version);
+    layoutVersionRef.current = full.version;
+    setLayoutAutoSave(full.autoSave);
+    layoutAutoSaveRef.current = full.autoSave;
+    return { id: full.id, version: full.version };
+  }, []);
+
   const persistLayoutData = useCallback(async (doc: ChartLayoutData) => {
-    const id = activeLayoutIdRef.current;
-    if (!id) return;
+    const resolved = await ensureActiveLayoutId();
     setLayoutSaveStatus('saving');
     setLayoutSaveError(null);
     const updated = await kestrelApi.updateLayout(
-      id,
+      resolved.id,
       { data: doc, autoSave: layoutAutoSaveRef.current },
-      layoutVersionRef.current
+      resolved.version
     );
     setLayoutVersion(updated.version);
     layoutVersionRef.current = updated.version;
@@ -1041,7 +1068,7 @@ export function ChartWorkspace({
           : item
       )
     );
-  }, []);
+  }, [ensureActiveLayoutId]);
 
   // Debounced autosave controller (1.5s debounce + 409 conflict handling)
   const autosaveControllerRef = useRef(
@@ -1267,23 +1294,49 @@ export function ChartWorkspace({
 
   const handleRenameActiveLayout = useCallback(
     async (nextName: string) => {
-      const id = activeLayoutIdRef.current;
-      if (!id) return;
-      const updated = await kestrelApi.updateLayout(id, { name: nextName }, layoutVersionRef.current);
+      autosaveControllerRef.current.cancel();
+      const resolved = await ensureActiveLayoutId();
+      let updated: ChartLayoutDto;
+      try {
+        updated = await kestrelApi.updateLayout(resolved.id, { name: nextName }, resolved.version);
+      } catch (err) {
+        if (err instanceof KestrelApiError && err.status === 409) {
+          const latest = await kestrelApi.getLayout(resolved.id);
+          updated = await kestrelApi.updateLayout(resolved.id, { name: nextName }, latest.version);
+        } else {
+          throw err;
+        }
+      }
       setLayoutName(updated.name);
       layoutNameRef.current = updated.name;
       setLayoutVersion(updated.version);
       layoutVersionRef.current = updated.version;
-      setLayoutsList((prev) =>
-        prev.map((item) =>
+      setLayoutsList((prev) => {
+        const exists = prev.some((item) => item.id === updated.id);
+        if (!exists) {
+          return [
+            {
+              id: updated.id,
+              name: updated.name,
+              autoSave: updated.autoSave,
+              version: updated.version,
+              pairCount: Array.isArray(updated.data?.pairs) ? updated.data.pairs.length : 0,
+              createdAt: updated.createdAt,
+              updatedAt: updated.updatedAt,
+              isLastOpened: true,
+            },
+            ...prev,
+          ];
+        }
+        return prev.map((item) =>
           item.id === updated.id
             ? { ...item, name: updated.name, version: updated.version, updatedAt: updated.updatedAt }
             : item
-        )
-      );
+        );
+      });
       pushToast({ title: 'Layout renamed', description: updated.name, variant: 'success' });
     },
-    [pushToast]
+    [ensureActiveLayoutId, pushToast]
   );
 
   const handleRenameLayoutFromList = useCallback(

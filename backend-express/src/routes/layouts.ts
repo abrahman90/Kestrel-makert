@@ -41,28 +41,40 @@ layoutsRouter.get(
       'SELECT last_layout_id FROM users WHERE id = $1',
       [req.user!.userId]
     );
-    const layoutId = r.rows[0]?.last_layout_id;
-    if (!layoutId) {
-      const first = await query<{ id: string }>(
-        'SELECT id FROM chart_layouts WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1',
-        [req.user!.userId]
+    const candidateId = r.rows[0]?.last_layout_id;
+    if (candidateId) {
+      const exists = await query<{ id: string }>(
+        'SELECT id FROM chart_layouts WHERE id = $1 AND user_id = $2',
+        [candidateId, req.user!.userId]
       );
-      if (!first.rows[0]) {
-        const created = await query<{ id: string }>(
-          `INSERT INTO chart_layouts (user_id, name, data) VALUES ($1, 'Default', '{}'::jsonb) RETURNING id`,
-          [req.user!.userId]
-        );
-        await query('UPDATE users SET last_layout_id = $1 WHERE id = $2', [
-          created.rows[0].id,
-          req.user!.userId,
-        ]);
-        res.json({ layoutId: created.rows[0].id });
+      if (exists.rows[0]) {
+        res.json({ layoutId: candidateId });
         return;
       }
+    }
+
+    const first = await query<{ id: string }>(
+      'SELECT id FROM chart_layouts WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1',
+      [req.user!.userId]
+    );
+    if (first.rows[0]) {
+      await query('UPDATE users SET last_layout_id = $1 WHERE id = $2', [
+        first.rows[0].id,
+        req.user!.userId,
+      ]);
       res.json({ layoutId: first.rows[0].id });
       return;
     }
-    res.json({ layoutId });
+
+    const created = await query<{ id: string }>(
+      `INSERT INTO chart_layouts (user_id, name, data) VALUES ($1, 'Default', '{}'::jsonb) RETURNING id`,
+      [req.user!.userId]
+    );
+    await query('UPDATE users SET last_layout_id = $1 WHERE id = $2', [
+      created.rows[0].id,
+      req.user!.userId,
+    ]);
+    res.json({ layoutId: created.rows[0].id });
   })
 );
 
@@ -84,16 +96,24 @@ layoutsRouter.get(
   '/',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const r = await query<LayoutRow>(
-      'SELECT * FROM chart_layouts WHERE user_id = $1 ORDER BY updated_at DESC',
-      [req.user!.userId]
-    );
+    const [r, userRow] = await Promise.all([
+      query<LayoutRow>(
+        'SELECT * FROM chart_layouts WHERE user_id = $1 ORDER BY updated_at DESC',
+        [req.user!.userId]
+      ),
+      query<{ last_layout_id: string | null }>(
+        'SELECT last_layout_id FROM users WHERE id = $1',
+        [req.user!.userId]
+      ),
+    ]);
+    const lastId = userRow.rows[0]?.last_layout_id ?? r.rows[0]?.id ?? null;
     res.json(
       r.rows.map((l) => ({
         id: l.id,
         name: l.name,
         autoSave: l.auto_save,
         version: l.version,
+        isLastOpened: l.id === lastId,
         createdAt: l.created_at instanceof Date ? l.created_at.toISOString() : String(l.created_at),
         updatedAt: l.updated_at instanceof Date ? l.updated_at.toISOString() : String(l.updated_at),
       }))

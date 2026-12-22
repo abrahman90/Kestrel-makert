@@ -97,10 +97,10 @@ export function LayoutMenu({
       <button
         type="button"
         onClick={onSaveNow}
-        title={
+        aria-label={
           saveStatus === 'error'
             ? `Save failed: ${saveError || 'Offline or server error'} — click to retry`
-            : `Save "${layoutName}" (Ctrl+S)`
+            : `Save "${layoutName}"`
         }
         className="h-8 px-2 flex items-center gap-1.5 rounded-l text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-panel)] border border-transparent hover:border-[var(--border-subtle)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
       >
