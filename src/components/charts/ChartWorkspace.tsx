@@ -1611,7 +1611,7 @@ export function ChartWorkspace({
       symbol: ctx.symbol,
       timeframe: ctx.timeframe,
       maxHistoryBars: maxBars,
-      pageSize: 500,
+      pageSize: 250,
       initialEndState,
       getCurrentCandles: () => store.getCandles(),
       fetchPage: ({ symbol: s, timeframe: tf, before, limit, signal }) =>
@@ -3494,7 +3494,7 @@ export function ChartWorkspace({
       } overflow-hidden`}
     >
       {/* SINGLE UNIFIED TRADINGVIEW-STYLE TOP CHART TOOLBAR (Desktop & Tablet) */}
-      <div className="hidden sm:flex h-[46px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 items-center justify-between gap-1.5 z-30">
+      <div className="hidden sm:flex h-[40px] shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-2 items-center justify-between gap-1.5 z-30">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {/* TradingView-Style Top-Left User Avatar & Workspace Menu */}
           <ProfileWorkspaceMenu

@@ -99,6 +99,7 @@ export const config = {
   },
 
   smtp: {
+    enabled: envStr('MAIL_ENABLED', 'true').toLowerCase() !== 'false',
     host: envStr('SMTP_HOST', '') || envStr('MAIL_HOST', ''),
     port: envInt('SMTP_PORT', envInt('MAIL_PORT', 587)),
     secure: envBool('SMTP_SECURE', envBool('MAIL_SMTP_SSL_ENABLE', false)),
@@ -111,6 +112,8 @@ export const config = {
       envStr('MAIL_USERNAME', '') ||
       'Kestrel Alerts <no-reply@kestrel.local>',
   },
+
+  cronSecret: envStr('CRON_SECRET', ''),
 
   avatarStoragePath: envStr('AVATAR_STORAGE_PATH', './data/avatars'),
 };

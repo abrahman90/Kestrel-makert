@@ -102,7 +102,14 @@ marketRouter.get(
 
     if (format === 'compact') {
       res.json(
-        result.candles.map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume])
+        result.candles.map((c) => [
+          c.time,
+          c.open,
+          c.high,
+          c.low,
+          c.close,
+          Math.round(c.volume * 100) / 100,
+        ])
       );
       return;
     }

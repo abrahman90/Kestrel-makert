@@ -214,8 +214,13 @@ export interface PositionCandleLike {
 }
 
 export interface PositionCandleReach {
+  /** True only when a candle at or after startIndex actually touched/crossed entryPrice */
+  entered: boolean;
+  /** Backwards-compatible alias for `entered` */
   hasCandles: boolean;
   startIndex: number;
+  /** First candle index at or after startIndex that touched entryPrice (-1 when not entered) */
+  entryIndex: number;
   /** Bar index where the active reached region ends (exit bar or latest candle within box) */
   exitIndex: number;
   /** Price at exit (takeProfit if target hit, stopLoss if stop hit, otherwise latest close) */
@@ -232,14 +237,16 @@ export interface PositionCandleReach {
   reachedLossIndex: number;
   /** True if at least one candle dipped into loss past entryPrice */
   hasLossReach: boolean;
-  outcome: 'open' | 'target' | 'stop';
+  outcome: 'pending' | 'open' | 'target' | 'stop';
 }
 
 /**
- * Compute TradingView-style dynamic candle reach for a Long or Short Position tool.
- * Walks candles from entry bar (`pos.startIndex`) up to the right edge (`pos.endIndex`)
- * or latest available candle, tracking both favorable and adverse price excursions and
- * stopping if Take Profit or Stop Loss is hit first.
+ * Compute TradingView-style dynamic candle reach for a Long or Short Position tool:
+ * - Trade activates ONLY when a candle at or after `pos.startIndex` touches (or gaps across) `entryPrice`.
+ * - If no candle within `[startIndex, endIndex]` touches `entryPrice`, `entered` is `false`
+ *   (no diagonal line and no darker profit/loss shading).
+ * - Once entered at `entryIndex`, scans forward until Take Profit or Stop Loss is first hit,
+ *   or ends at the latest candle close within the box if neither is hit.
  */
 export function computePositionCandleReach(
   isLong: boolean,
@@ -250,32 +257,59 @@ export function computePositionCandleReach(
   const startIdx = Math.max(0, Math.round(pos.startIndex));
   const rawEnd = Math.max(startIdx, rawEndIndex);
 
+  const notEnteredResult: PositionCandleReach = {
+    entered: false,
+    hasCandles: false,
+    startIndex: startIdx,
+    entryIndex: -1,
+    exitIndex: startIdx,
+    exitPrice: pos.entryPrice,
+    reachedProfitPrice: pos.entryPrice,
+    reachedProfitIndex: startIdx,
+    hasProfitReach: false,
+    reachedLossPrice: pos.entryPrice,
+    reachedLossIndex: startIdx,
+    hasLossReach: false,
+    outcome: 'pending',
+  };
+
   if (candles.length === 0 || startIdx >= candles.length || rawEndIndex < 0) {
-    return {
-      hasCandles: false,
-      startIndex: startIdx,
-      exitIndex: startIdx,
-      exitPrice: pos.entryPrice,
-      reachedProfitPrice: pos.entryPrice,
-      reachedProfitIndex: startIdx,
-      hasProfitReach: false,
-      reachedLossPrice: pos.entryPrice,
-      reachedLossIndex: startIdx,
-      hasLossReach: false,
-      outcome: 'open',
-    };
+    return notEnteredResult;
   }
 
   const scanEnd = Math.min(candles.length - 1, rawEnd);
+
+  // 1. Find the first candle at or after startIdx that touches (or gaps across) entryPrice
+  let entryIdx = -1;
+  for (let i = startIdx; i <= scanEnd; i++) {
+    const c = candles[i];
+    if (!c) continue;
+    const touched = c.low <= pos.entryPrice && c.high >= pos.entryPrice;
+    const prev = i > startIdx ? candles[i - 1] : undefined;
+    const gappedAcross =
+      prev !== undefined &&
+      ((prev.close < pos.entryPrice && c.low > pos.entryPrice) ||
+        (prev.close > pos.entryPrice && c.high < pos.entryPrice));
+    if (touched || gappedAcross) {
+      entryIdx = i;
+      break;
+    }
+  }
+
+  if (entryIdx < 0) {
+    return notEnteredResult;
+  }
+
+  // 2. Walk from entryIdx through scanEnd to find first TP/SL hit or latest open close
   let reachedProfitPrice = pos.entryPrice;
-  let reachedProfitIndex = startIdx;
+  let reachedProfitIndex = entryIdx;
   let reachedLossPrice = pos.entryPrice;
-  let reachedLossIndex = startIdx;
+  let reachedLossIndex = entryIdx;
   let exitIndex = scanEnd;
   let exitPrice = candles[scanEnd].close;
   let outcome: 'open' | 'target' | 'stop' = 'open';
 
-  for (let i = startIdx; i <= scanEnd; i++) {
+  for (let i = entryIdx; i <= scanEnd; i++) {
     const c = candles[i];
     if (!c) continue;
 
@@ -338,8 +372,10 @@ export function computePositionCandleReach(
   }
 
   return {
+    entered: true,
     hasCandles: true,
     startIndex: startIdx,
+    entryIndex: entryIdx,
     exitIndex,
     exitPrice,
     reachedProfitPrice,

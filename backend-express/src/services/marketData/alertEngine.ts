@@ -5,6 +5,7 @@ import { SlidingWindowLimiter } from '../../cache/memoryStore.js';
 import { eventBus, TickEventPayload } from '../eventBus.js';
 import { buildAlertEmailHtml, sendEmailWithRetry } from '../emailService.js';
 import { dispatchWebhookWithRetry } from '../webhookService.js';
+import { marketDataEngine } from './ohlcEngine.js';
 
 export function evaluateAlertCondition(
   condition: string,
@@ -46,7 +47,18 @@ interface ActiveAlertRow {
   target_price: number;
   notification_method: string[];
   last_price: number | null;
+  version: number;
   expires_at: Date;
+}
+
+export interface AlertEvaluationBatchSummary {
+  checkedAlerts: number;
+  symbolsChecked: number;
+  triggeredCount: number;
+  emailsSent: number;
+  emailsFailed: number;
+  emailsSkipped: number;
+  errors: string[];
 }
 
 class AlertEvaluationEngine {
@@ -60,7 +72,9 @@ class AlertEvaluationEngine {
     if (this.started) return;
     this.started = true;
     await this.reloadActiveAlerts();
-    this.refreshTimer = setInterval(() => void this.reloadActiveAlerts(), 10_000);
+    if (process.env.VERCEL !== '1') {
+      this.refreshTimer = setInterval(() => void this.reloadActiveAlerts(), 10_000);
+    }
     eventBus.onTick((tick) => void this.onTick(tick));
   }
 
@@ -75,7 +89,7 @@ class AlertEvaluationEngine {
   async reloadActiveAlerts(): Promise<void> {
     try {
       const res = await query<ActiveAlertRow>(
-        `SELECT id, user_id, symbol, condition, target_price, notification_method, last_price, expires_at
+        `SELECT id, user_id, symbol, condition, target_price, notification_method, last_price, version, expires_at
          FROM price_alerts
          WHERE status = 'Active' AND expires_at > NOW()`
       );
@@ -89,6 +103,80 @@ class AlertEvaluationEngine {
     } catch {
       // ignore transient DB refresh errors
     }
+  }
+
+  /**
+   * Server-side batch evaluator (called by cron endpoint so alerts evaluate and email
+   * even when every browser tab is closed, and awaited so serverless runtimes never
+   * terminate SMTP delivery mid-flight).
+   */
+  async evaluateAllActiveAlertsNow(): Promise<AlertEvaluationBatchSummary> {
+    const summary: AlertEvaluationBatchSummary = {
+      checkedAlerts: 0,
+      symbolsChecked: 0,
+      triggeredCount: 0,
+      emailsSent: 0,
+      emailsFailed: 0,
+      emailsSkipped: 0,
+      errors: [],
+    };
+
+    const res = await query<ActiveAlertRow>(
+      `SELECT id, user_id, symbol, condition, target_price, notification_method, last_price, version, expires_at
+       FROM price_alerts
+       WHERE status = 'Active' AND expires_at > NOW()`
+    );
+    if (res.rows.length === 0) {
+      this.activeAlertsBySymbol = new Map();
+      return summary;
+    }
+
+    const symbols = [...new Set(res.rows.map((r) => r.symbol))];
+    summary.symbolsChecked = symbols.length;
+    await marketDataEngine.refreshQuotesForSymbols(symbols, 0);
+
+    for (const alert of res.rows) {
+      summary.checkedAlerts += 1;
+      const livePrice = marketDataEngine.getLivePrice(alert.symbol);
+      if (livePrice === null || !Number.isFinite(livePrice) || livePrice <= 0) continue;
+
+      const prevPrice =
+        alert.last_price !== null && alert.last_price !== undefined
+          ? Number(alert.last_price)
+          : (this.lastPriceBySymbol.get(alert.symbol) ?? null);
+      this.lastPriceBySymbol.set(alert.symbol, livePrice);
+
+      const matched = evaluateAlertCondition(
+        alert.condition,
+        Number(alert.target_price),
+        livePrice,
+        prevPrice
+      );
+
+      if (!matched) {
+        // Persist latest observed price so Crossing Up/Down work across stateless serverless runs
+        await query(
+          `UPDATE price_alerts SET last_price = $2 WHERE id = $1 AND status = 'Active'`,
+          [alert.id, livePrice]
+        ).catch(() => {});
+        continue;
+      }
+
+      const result = await this.claimAndDispatchAlert(alert, livePrice, true);
+      if (result.claimed) {
+        summary.triggeredCount += 1;
+        if (result.emailStatus === 'SENT') summary.emailsSent += 1;
+        else if (result.emailStatus === 'FAILED') {
+          summary.emailsFailed += 1;
+          if (result.emailError) summary.errors.push(`${alert.symbol}: ${result.emailError}`);
+        } else if (result.emailStatus === 'SKIPPED') {
+          summary.emailsSkipped += 1;
+        }
+      }
+    }
+
+    await this.reloadActiveAlerts();
+    return summary;
   }
 
   private async onTick(tick: TickEventPayload): Promise<void> {
@@ -109,92 +197,126 @@ class AlertEvaluationEngine {
         alert.condition,
         Number(alert.target_price),
         tick.price,
-        prevPrice ?? alert.last_price
+        prevPrice ?? (alert.last_price !== null ? Number(alert.last_price) : null)
       );
       if (!matched) continue;
 
-      // Atomically claim & trigger alert in DB so duplicates never double-fire
-      const claimed = await query<{ id: string }>(
-        `UPDATE price_alerts
-         SET status = 'Triggered', triggered_at = NOW(), last_price = $2, version = version + 1, updated_at = NOW()
-         WHERE id = $1 AND status = 'Active'
-         RETURNING id`,
-        [alert.id, tick.price]
-      );
-      if (claimed.rows.length === 0) continue;
+      await this.claimAndDispatchAlert(alert, tick.price, process.env.VERCEL === '1');
+    }
+  }
 
-      // Remove immediately from in-memory active list
-      this.activeAlertsBySymbol.set(
-        tick.symbol,
-        (this.activeAlertsBySymbol.get(tick.symbol) ?? []).filter((a) => a.id !== alert.id)
-      );
+  private async claimAndDispatchAlert(
+    alert: ActiveAlertRow,
+    triggeredPrice: number,
+    awaitDeliveries: boolean
+  ): Promise<{
+    claimed: boolean;
+    emailStatus?: 'SENT' | 'FAILED' | 'SKIPPED';
+    emailError?: string;
+  }> {
+    // Atomically claim & trigger alert in DB so duplicates never double-fire
+    const claimed = await query<{ id: string; version: number }>(
+      `UPDATE price_alerts
+       SET status = 'Triggered', triggered_at = NOW(), last_price = $2, version = version + 1, updated_at = NOW()
+       WHERE id = $1 AND status = 'Active'
+       RETURNING id, version`,
+      [alert.id, triggeredPrice]
+    );
+    if (claimed.rows.length === 0) return { claimed: false };
 
-      const triggerEventId = crypto.randomUUID();
-      const triggeredAtIso = new Date().toISOString();
-      const message = `${alert.symbol} ${alert.condition} ${alert.target_price} (triggered at ${tick.price})`;
+    const triggeredVersion = claimed.rows[0].version;
 
-      // 1. In-app notification + instant WebSocket push (never blocked by SMTP)
-      await query(
-        `INSERT INTO notifications (user_id, alert_id, idempotency_key, channel, message, delivery_status)
-         VALUES ($1, $2, $3, 'IN_APP', $4, 'SENT')
-         ON CONFLICT (idempotency_key) DO NOTHING`,
-        [alert.user_id, alert.id, `${triggerEventId}:IN_APP`, message]
-      );
+    // Remove immediately from in-memory active list
+    this.activeAlertsBySymbol.set(
+      alert.symbol,
+      (this.activeAlertsBySymbol.get(alert.symbol) ?? []).filter((a) => a.id !== alert.id)
+    );
 
-      eventBus.emitAlertTriggered({
+    const triggerEventId = crypto.randomUUID();
+    const deterministicKeyPrefix = `alert:${alert.id}:v${triggeredVersion}`;
+    const triggeredAtIso = new Date().toISOString();
+    const message = `${alert.symbol} ${alert.condition} ${alert.target_price} (triggered at ${triggeredPrice})`;
+
+    // 1. In-app notification + instant WebSocket push (never blocked by SMTP)
+    await query(
+      `INSERT INTO notifications (user_id, alert_id, idempotency_key, channel, message, delivery_status)
+       VALUES ($1, $2, $3, 'IN_APP', $4, 'SENT')
+       ON CONFLICT (idempotency_key) DO NOTHING`,
+      [alert.user_id, alert.id, `${deterministicKeyPrefix}:IN_APP`, message]
+    );
+
+    eventBus.emitAlertTriggered({
+      userId: alert.user_id,
+      triggerEventId,
+      alertId: alert.id,
+      symbol: alert.symbol,
+      condition: alert.condition,
+      targetPrice: String(alert.target_price),
+      triggeredPrice: String(triggeredPrice),
+      triggeredAt: triggeredAtIso,
+      message,
+    });
+
+    const methods = Array.isArray(alert.notification_method) ? alert.notification_method : [];
+    let emailOutcome: { status: 'SENT' | 'FAILED' | 'SKIPPED'; failureReason?: string } | undefined;
+
+    // 2. Email notification (idempotent per alert trigger version, rate-limited per user)
+    if (methods.includes('Email')) {
+      const emailPromise = this.dispatchAlertEmail({
         userId: alert.user_id,
-        triggerEventId,
         alertId: alert.id,
+        idempotencyKey: `${deterministicKeyPrefix}:EMAIL`,
         symbol: alert.symbol,
         condition: alert.condition,
-        targetPrice: String(alert.target_price),
-        triggeredPrice: String(tick.price),
+        targetPrice: Number(alert.target_price),
+        triggeredPrice,
+        message,
+      });
+      if (awaitDeliveries) {
+        emailOutcome = await emailPromise;
+      } else {
+        void emailPromise;
+      }
+    }
+
+    // 3. Signed Webhook notification (SSRF-protected, never blocks sound/email)
+    if (methods.includes('Webhook')) {
+      const webhookPromise = this.dispatchAlertWebhook({
+        userId: alert.user_id,
+        alertId: alert.id,
+        triggerEventId,
+        idempotencyKey: `${deterministicKeyPrefix}:WEBHOOK`,
+        symbol: alert.symbol,
+        condition: alert.condition,
+        targetPrice: Number(alert.target_price),
+        triggeredPrice,
         triggeredAt: triggeredAtIso,
         message,
       });
-
-      // 2. Async Email notification (if enabled on alert & user settings, rate-limited per user)
-      const methods = Array.isArray(alert.notification_method) ? alert.notification_method : [];
-      if (methods.includes('Email')) {
-        void this.dispatchAlertEmail({
-          userId: alert.user_id,
-          alertId: alert.id,
-          triggerEventId,
-          symbol: alert.symbol,
-          condition: alert.condition,
-          targetPrice: Number(alert.target_price),
-          triggeredPrice: tick.price,
-          message,
-        });
-      }
-
-      // 3. Async Signed Webhook notification (SSRF-protected, never blocks sound/email)
-      if (methods.includes('Webhook')) {
-        void this.dispatchAlertWebhook({
-          userId: alert.user_id,
-          alertId: alert.id,
-          triggerEventId,
-          symbol: alert.symbol,
-          condition: alert.condition,
-          targetPrice: Number(alert.target_price),
-          triggeredPrice: tick.price,
-          triggeredAt: triggeredAtIso,
-          message,
-        });
+      if (awaitDeliveries) {
+        await webhookPromise;
+      } else {
+        void webhookPromise;
       }
     }
+
+    return {
+      claimed: true,
+      emailStatus: emailOutcome?.status,
+      emailError: emailOutcome?.failureReason,
+    };
   }
 
   private async dispatchAlertEmail(params: {
     userId: string;
     alertId: string;
-    triggerEventId: string;
+    idempotencyKey: string;
     symbol: string;
     condition: string;
     targetPrice: number;
     triggeredPrice: number;
     message: string;
-  }): Promise<void> {
+  }): Promise<{ status: 'SENT' | 'FAILED' | 'SKIPPED'; failureReason?: string }> {
     try {
       const uRes = await query<{ email: string; notify_email: boolean; timezone: string }>(
         `SELECT u.email, COALESCE(s.notify_email, TRUE) AS notify_email, COALESCE(s.timezone, 'UTC') AS timezone
@@ -204,18 +326,22 @@ class AlertEvaluationEngine {
         [params.userId]
       );
       const user = uRes.rows[0];
-      if (!user || !user.notify_email) return;
+      if (!user) return { status: 'SKIPPED', failureReason: 'User not found' };
+      if (!user.notify_email) {
+        return { status: 'SKIPPED', failureReason: 'Email notifications disabled in user settings' };
+      }
 
-      const idemKey = `${params.triggerEventId}:EMAIL`;
       const inserted = await query<{ id: string }>(
         `INSERT INTO notifications (user_id, alert_id, idempotency_key, channel, message, delivery_status)
          VALUES ($1, $2, $3, 'EMAIL', $4, 'PENDING')
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING id`,
-        [params.userId, params.alertId, idemKey, params.message]
+        [params.userId, params.alertId, params.idempotencyKey, params.message]
       );
       const notifId = inserted.rows[0]?.id;
-      if (!notifId) return; // Already processed (idempotency guard)
+      if (!notifId) {
+        return { status: 'SKIPPED', failureReason: 'Duplicate trigger suppressed by idempotency key' };
+      }
 
       // Per-user hourly email flood protection
       const quota = this.emailRateLimiter.check(
@@ -224,11 +350,12 @@ class AlertEvaluationEngine {
         3_600_000
       );
       if (!quota.allowed) {
+        const reason = 'Per-user hourly alert email rate limit reached';
         await query(
           `UPDATE notifications SET delivery_status = 'SKIPPED', failure_reason = $1 WHERE id = $2`,
-          ['Per-user hourly alert email rate limit reached', notifId]
+          [reason, notifId]
         );
-        return;
+        return { status: 'SKIPPED', failureReason: reason };
       }
 
       let formattedTime: string;
@@ -259,8 +386,23 @@ class AlertEvaluationEngine {
         `UPDATE notifications SET delivery_status = $1, failure_reason = $2 WHERE id = $3`,
         [outcome.status, outcome.failureReason || null, notifId]
       );
+      if (outcome.status !== 'SENT') {
+        console.error('[alert-email] Delivery not sent:', {
+          alertId: params.alertId,
+          userId: params.userId,
+          status: outcome.status,
+          reason: outcome.failureReason,
+        });
+      }
+      return outcome;
     } catch (err) {
-      console.error('[alert-email] Failed:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[alert-email] Unexpected failure:', {
+        alertId: params.alertId,
+        userId: params.userId,
+        error: msg,
+      });
+      return { status: 'FAILED', failureReason: msg };
     }
   }
 
@@ -268,6 +410,7 @@ class AlertEvaluationEngine {
     userId: string;
     alertId: string;
     triggerEventId: string;
+    idempotencyKey: string;
     symbol: string;
     condition: string;
     targetPrice: number;
@@ -291,13 +434,12 @@ class AlertEvaluationEngine {
       const settings = sRes.rows[0];
       if (!settings || !settings.notify_webhook || !settings.webhook_url.trim()) return;
 
-      const idemKey = `${params.triggerEventId}:WEBHOOK`;
       const inserted = await query<{ id: string }>(
         `INSERT INTO notifications (user_id, alert_id, idempotency_key, channel, message, delivery_status)
          VALUES ($1, $2, $3, 'WEBHOOK', $4, 'PENDING')
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING id`,
-        [params.userId, params.alertId, idemKey, params.message]
+        [params.userId, params.alertId, params.idempotencyKey, params.message]
       );
       const notifId = inserted.rows[0]?.id;
       if (!notifId) return;

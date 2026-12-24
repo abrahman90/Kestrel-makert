@@ -12,7 +12,8 @@ import { marketRouter } from './routes/market.js';
 import { watchlistsRouter } from './routes/watchlists.js';
 import { drawingsRouter, drawingTemplatesRouter } from './routes/drawings.js';
 import { layoutsRouter, sharedLayoutsRouter } from './routes/layouts.js';
-import { alertsRouter, notificationsRouter } from './routes/alerts.js';
+import { alertsRouter, cronRouter, notificationsRouter } from './routes/alerts.js';
+import { alertEngine } from './services/marketData/alertEngine.js';
 import { calendarRouter, newsRouter, seedInitialNewsAndCalendar } from './routes/news.js';
 import { telemetryRouter } from './routes/telemetry.js';
 import { portfolioRouter } from './routes/portfolio.js';
@@ -35,6 +36,7 @@ async function ensureServerlessReady(): Promise<void> {
     serverlessInitPromise = (async () => {
       await runMigrations();
       await marketDataEngine.reloadSymbols();
+      await alertEngine.start();
       serverlessInitialized = true;
       lastServerlessInitError = null;
       void seedInitialNewsAndCalendar().catch(() => {});
@@ -176,6 +178,7 @@ export function createApp() {
   app.use('/api/v1/shared/layouts', sharedLayoutsRouter);
   app.use('/api/v1/alerts', alertsRouter);
   app.use('/api/v1/notifications', notificationsRouter);
+  app.use('/api/v1/cron', cronRouter);
   app.use('/api/v1/news', newsRouter);
   app.use('/api/v1/calendar', calendarRouter);
   app.use('/api/v1/portfolio', portfolioRouter);

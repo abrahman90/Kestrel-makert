@@ -121,7 +121,7 @@ export function ChartBottomBar({
   };
 
   return (
-    <div className="hidden sm:flex shrink-0 h-9 px-2.5 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] items-center justify-between gap-2 select-none relative z-20">
+    <div className="hidden sm:flex shrink-0 h-8 px-2 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)] items-center justify-between gap-2 select-none relative z-20">
       {/* LEFT: Range Presets + Go-to-Date + Optional History Notice */}
       <div className="flex items-center gap-0.5 min-w-0">
         <div

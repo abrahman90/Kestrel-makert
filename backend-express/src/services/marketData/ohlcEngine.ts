@@ -244,6 +244,7 @@ class MarketDataEngine {
   private quotes = new Map<string, LiveQuote>();
   private formingCandles = new Map<string, CandleDto>(); // `${symbol}|${tf}`
   private latestWindowCache = new MemoryLruCache<{ candles: CandleDto[]; dataSource: string }>(120, 2_000);
+  private newestTimeCache = new MemoryLruCache<number>(200, 30_000);
   private backfillInFlight = new Set<string>();
   private lastTickByProvider = new Map<string, number>();
   private binanceWs: WebSocket | null = null;
@@ -1182,14 +1183,19 @@ class MarketDataEngine {
       }
     }
 
-    // Enforce server-side maxHistoryBars boundary (e.g. 5,000 bars for FREE plan) even on raw URLs
-    const newestRes = await query<{ open_time: Date }>(
-      `SELECT open_time FROM candles WHERE symbol_id = $1 AND timeframe = $2 ORDER BY open_time DESC LIMIT 1`,
-      [meta.id, params.timeframe]
-    );
-    const newestTimeSec = newestRes.rows[0]
-      ? Math.floor(new Date(newestRes.rows[0].open_time).getTime() / 1000)
-      : nowSec;
+    // Enforce server-side maxHistoryBars boundary (e.g. 5,000 bars for FREE plan) even on raw URLs.
+    // Cache newestTimeSec for 30s per (symbol, timeframe) so scroll-left pagination skips a DB round-trip.
+    let newestTimeSec = this.newestTimeCache.get(cacheKey);
+    if (newestTimeSec === undefined) {
+      const newestRes = await query<{ open_time: Date }>(
+        `SELECT open_time FROM candles WHERE symbol_id = $1 AND timeframe = $2 ORDER BY open_time DESC LIMIT 1`,
+        [meta.id, params.timeframe]
+      );
+      newestTimeSec = newestRes.rows[0]
+        ? Math.floor(new Date(newestRes.rows[0].open_time).getTime() / 1000)
+        : nowSec;
+      this.newestTimeCache.set(cacheKey, newestTimeSec);
+    }
     const earliestAllowedSec = newestTimeSec - params.maxHistoryBars * tfSec;
 
     if (
@@ -1280,6 +1286,7 @@ class MarketDataEngine {
       const last = rows[rows.length - 1];
       this.formingCandles.set(cacheKey, { ...last });
       this.latestWindowCache.set(cacheKey, { candles: rows, dataSource });
+      this.newestTimeCache.set(cacheKey, last.time);
       // Trigger low-priority background backfill for Binance crypto up to 5000 bars (only on persistent server)
       if (process.env.VERCEL !== '1' && KESTREL_TO_BINANCE[meta.symbol] && rows.length < 1500) {
         void this.backfillBinanceInBackground(meta, params.timeframe);

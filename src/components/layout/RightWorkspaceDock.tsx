@@ -25,7 +25,6 @@ import {
   Send,
   Settings,
   Shield,
-  Sparkles,
   Star,
   Terminal,
   Trash2,
@@ -625,7 +624,7 @@ export function RightWorkspaceDock({
               >
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#2962FF]" />
+                    <TrendingUp className="w-3.5 h-3.5 text-[#2962FF]" />
                     Share idea on {selectedSymbol} ({timeframe})
                   </span>
                   <select

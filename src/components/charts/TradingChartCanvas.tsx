@@ -420,12 +420,21 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const visibleCountRef = useRef(visibleCount);
   visibleCountRef.current = visibleCount;
 
-  // Vertical price-scale manual zoom/offset (1 & 0 = auto-fit)
+  // Vertical price-scale manual zoom/offset & free-pan price window (null = auto-fit)
   const [priceScaleZoom, setPriceScaleZoom] = useState(1);
   const [priceScaleOffset, setPriceScaleOffset] = useState(0);
+  const [manualPriceRange, setManualPriceRange] = useState<{ min: number; max: number } | null>(null);
+  const manualPriceRangeRef = useRef<{ min: number; max: number } | null>(null);
+  manualPriceRangeRef.current = manualPriceRange;
   const [isDraggingPriceAxis, setIsDraggingPriceAxis] = useState(false);
   const [isHoveringPriceAxis, setIsHoveringPriceAxis] = useState(false);
-  const priceDragStartRef = useRef<{ y: number; startZoom: number; startOffset: number } | null>(null);
+  const priceDragStartRef = useRef<{
+    y: number;
+    startZoom: number;
+    startOffset: number;
+    startMinPrice: number;
+    startMaxPrice: number;
+  } | null>(null);
 
   const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
   const hoverRafRef = useRef<number | null>(null);
@@ -447,7 +456,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const [hoveredDrawingId, setHoveredDrawingId] = useState<string | null>(null);
   const [hoveredHandle, setHoveredHandle] = useState<HoveredHandleInfo | null>(null);
   const [isPanning, setIsPanning] = useState(false);
-  const panStartRef = useRef<{ x: number; startOffset: number } | null>(null);
+  const panStartRef = useRef<{
+    x: number;
+    y: number;
+    startOffset: number;
+    startMinPrice: number;
+    startMaxPrice: number;
+    verticalUnlocked: boolean;
+  } | null>(null);
 
   // Part F4: Context menu, hover '+' button on price axis, and draggable alert lines
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; price: number } | null>(null);
@@ -500,6 +516,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     if (visualSettings.autoScale) {
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
+      setManualPriceRange(null);
+      manualPriceRangeRef.current = null;
     }
   }, [visualSettings.autoScale]);
 
@@ -666,6 +684,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     setVisibleCount(DEFAULT_VISIBLE_CANDLES);
     setPriceScaleZoom(1);
     setPriceScaleOffset(0);
+    setManualPriceRange(null);
+    manualPriceRangeRef.current = null;
     onAutoScaleChange?.(true);
     prevCandleMetaRef.current = {
       symbol: instrument.symbol,
@@ -756,6 +776,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       setVisibleCount(DEFAULT_VISIBLE_CANDLES);
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
+      setManualPriceRange(null);
+      manualPriceRangeRef.current = null;
       onAutoScaleChange?.(true);
     } else if (navCommand.type === 'fit') {
       const ws = Math.min(defaultRightWhitespace, 8);
@@ -763,6 +785,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       setVisibleCount(Math.max(20, curCandles.length + ws));
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
+      setManualPriceRange(null);
+      manualPriceRangeRef.current = null;
       onAutoScaleChange?.(true);
     } else if (navCommand.type === 'locate' && navCommand.targetIndex !== undefined) {
       const target = navCommand.targetIndex;
@@ -785,6 +809,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       }
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
+      setManualPriceRange(null);
+      manualPriceRangeRef.current = null;
       onAutoScaleChange?.(true);
     } else if (navCommand.type === 'locate_time' && navCommand.targetTime !== undefined) {
       if (curCandles.length === 0) return;
@@ -1162,16 +1188,17 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
 
   // Lazy history: prefetch next page when viewport is within ~150 bars of the left edge
   useEffect(() => {
+    const prefetchLeadBars = Math.max(120, Math.round(visibleCount * 1.2));
     if (
       totalBars > 0 &&
-      viewStart <= 150 &&
+      viewStart <= prefetchLeadBars &&
       !loadingOlderHistory &&
       hasMoreHistory &&
       onRequestOlderHistory
     ) {
       onRequestOlderHistory();
     }
-  }, [totalBars, viewStart, loadingOlderHistory, hasMoreHistory, onRequestOlderHistory]);
+  }, [totalBars, viewStart, visibleCount, loadingOlderHistory, hasMoreHistory, onRequestOlderHistory]);
 
   const hasRsi = Boolean(indicatorSeries.rsi);
   const hasMacd = Boolean(indicatorSeries.macd);
@@ -1186,6 +1213,9 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const mainPaneHeight = availableHeight - subPaneCount * (subPaneHeight + 6);
 
   const { minPrice, maxPrice } = useMemo(() => {
+    if (manualPriceRange && manualPriceRange.max > manualPriceRange.min) {
+      return { minPrice: manualPriceRange.min, maxPrice: manualPriceRange.max };
+    }
     const scale = computeVisiblePriceScale({
       candles: displayCandles,
       viewStart,
@@ -1198,6 +1228,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     });
     return { minPrice: scale.minPrice, maxPrice: scale.maxPrice };
   }, [
+    manualPriceRange,
     displayCandles,
     viewStart,
     viewEnd,
@@ -1901,18 +1932,23 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       frameStartIndex = Math.max(0, Math.floor(frameViewStart));
       frameEndIndex = Math.min(frameTotalBars, Math.ceil(frameViewEnd));
 
-      const imperativeScale = computeVisiblePriceScale({
-        candles: frameDisplayCandles,
-        viewStart: frameViewStart,
-        viewEnd: frameViewEnd,
-        fallbackPrice: instrument.price,
-        decimals: instrument.decimals,
-        logScale: visualSettings.logScale,
-        priceScaleZoom,
-        priceScaleOffset,
-      });
-      frameMinPrice = imperativeScale.minPrice;
-      frameMaxPrice = imperativeScale.maxPrice;
+      if (manualPriceRangeRef.current && manualPriceRangeRef.current.max > manualPriceRangeRef.current.min) {
+        frameMinPrice = manualPriceRangeRef.current.min;
+        frameMaxPrice = manualPriceRangeRef.current.max;
+      } else {
+        const imperativeScale = computeVisiblePriceScale({
+          candles: frameDisplayCandles,
+          viewStart: frameViewStart,
+          viewEnd: frameViewEnd,
+          fallbackPrice: instrument.price,
+          decimals: instrument.decimals,
+          logScale: visualSettings.logScale,
+          priceScaleZoom,
+          priceScaleOffset,
+        });
+        frameMinPrice = imperativeScale.minPrice;
+        frameMaxPrice = imperativeScale.maxPrice;
+      }
 
       // Direct DOM update for OHLC + bar delta + volume legend readout (zero React commits on ticks or hover)
       if (frameDisplayCandles.length > 0) {
@@ -3517,13 +3553,21 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ctx.fillRect(left, slTop, width, slHeight);
 
           // 2) Live candle-driven bold fill & diagonal trajectory (exact TradingView behavior):
-          //    - Active bold shading tracks the last candle placed inside the box (or exit candle if TP/SL hit)
-          //      spanning smoothly from Entry to that candle's close across the box width.
-          //    - Single dashed diagonal runs strictly from (left, entryY) to that last candle's (exitX, exitY)
-          //      and moves dynamically with respect to the last candle placed (never extending artificially to TP).
-          const reach = computePositionCandleReach(isLongPos, pos, displayCandles);
+          //    - Trade activates ONLY when a candle at or after the box's left edge touches entryPrice.
+          //    - Dashed diagonal starts at that entry-touch candle (entryX, entryY) and ends where
+          //      TP or SL is first hit (or at the latest candle close if neither is hit).
+          //    - Darker shading fills the exact rectangle between (entryX, entryY) and (exitX, exitY).
+          //    - If price never touches entry, NO diagonal line and NO darker shading are drawn.
+          const reach = computePositionCandleReach(isLongPos, pos, displayCandlesLocal);
 
-          if (reach.hasCandles) {
+          const entryTouchX = reach.entered
+            ? Math.max(left, Math.min(right, indexToX(reach.entryIndex)))
+            : left;
+          const exitTouchX = reach.entered
+            ? Math.max(entryTouchX, Math.min(right, indexToX(reach.exitIndex)))
+            : left;
+
+          if (reach.entered) {
             const clampedExitPrice = isLongPos
               ? Math.max(pos.stopLoss, Math.min(pos.takeProfit, reach.exitPrice))
               : Math.max(pos.takeProfit, Math.min(pos.stopLoss, reach.exitPrice));
@@ -3534,12 +3578,13 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
 
             const boldTop = Math.min(entryY, exitY);
             const boldH = Math.abs(exitY - entryY);
+            const boldW = Math.max(2, exitTouchX - entryTouchX);
             if (boldH > 0.5) {
               ctx.fillStyle = hexToRgba(
                 isFavorable ? pos.profitColor : pos.lossColor,
                 boldReachAlpha
               );
-              ctx.fillRect(left, boldTop, width, boldH);
+              ctx.fillRect(entryTouchX, boldTop, boldW, boldH);
             }
           }
 
@@ -3550,24 +3595,23 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
           ctx.strokeStyle = hexToRgba(pos.lossColor, isHovered || isSelected ? 0.8 : 0.45);
           ctx.strokeRect(left, slTop, width, slHeight);
 
-          // Single clean dashed diagonal strictly from entry to the last candle placed inside the position
-          if (reach.hasCandles) {
+          // Single clean dashed diagonal strictly from entry-touch candle to TP/SL hit or latest price
+          if (reach.entered) {
             const clampedExitPrice = isLongPos
               ? Math.max(pos.stopLoss, Math.min(pos.takeProfit, reach.exitPrice))
               : Math.max(pos.takeProfit, Math.min(pos.stopLoss, reach.exitPrice));
-            const exitX = Math.max(left, Math.min(right, indexToX(reach.exitIndex)));
             const exitY = priceToY(clampedExitPrice);
-            if (Math.hypot(exitX - left, exitY - entryY) > 2) {
+            if (Math.hypot(exitTouchX - entryTouchX, exitY - entryY) > 1.5) {
               ctx.save();
               ctx.setLineDash([4, 4]);
               ctx.strokeStyle =
                 effectiveChartTheme === 'light'
-                  ? 'rgba(120, 123, 134, 0.78)'
-                  : 'rgba(178, 181, 190, 0.72)';
+                  ? 'rgba(120, 123, 134, 0.82)'
+                  : 'rgba(178, 181, 190, 0.78)';
               ctx.lineWidth = 1.2;
               ctx.beginPath();
-              ctx.moveTo(left, entryY);
-              ctx.lineTo(exitX, exitY);
+              ctx.moveTo(entryTouchX, entryY);
+              ctx.lineTo(exitTouchX, exitY);
               ctx.stroke();
               ctx.restore();
             }
@@ -4313,7 +4357,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         }
       }
 
-      // Draw Editable Anchor Handles (white-filled circles with #2962FF 2px border on hover or selection)
+      // Draw crisp small round handles strictly when a drawing is hovered or selected
       if ((isSelected || isHovered) && !isDraft) {
         ctx.setLineDash([]);
         if ((d.tool === 'long_position' || d.tool === 'short_position') && 'id' in d && d.id) {
@@ -4332,31 +4376,19 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                   : h.handle === 'sl'
                   ? pos.lossColor
                   : '#2962FF';
-              const radius = isHandleActive ? 6.5 : 5;
-
-              if (isHandleActive) {
-                ctx.fillStyle = hexToRgba(accent, 0.25);
-                ctx.beginPath();
-                ctx.arc(h.x, h.y, 11, 0, Math.PI * 2);
-                ctx.fill();
-              }
+              const radius = isHandleActive ? 5 : 4;
 
               ctx.fillStyle = '#FFFFFF';
               ctx.strokeStyle = accent;
-              ctx.lineWidth = 2;
-              if (h.handle === 'left_time' || h.handle === 'right_time') {
-                ctx.fillRect(h.x - radius + 1, h.y - radius + 1, (radius - 1) * 2, (radius - 1) * 2);
-                ctx.strokeRect(h.x - radius + 1, h.y - radius + 1, (radius - 1) * 2, (radius - 1) * 2);
-              } else {
-                ctx.beginPath();
-                ctx.arc(h.x, h.y, radius, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.stroke();
-              }
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(h.x, h.y, radius, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
             });
           }
         } else if (d.tool === 'rectangle' && p1) {
-          // TradingView-style 8 handles: 4 corners + 4 edge midpoints
+          // Small round handles at corners and edge midpoints
           const rectHandles = getRectangleHandles(x0, y0, x1, y1);
           rectHandles.forEach((h) => {
             const isHandleActive =
@@ -4367,16 +4399,10 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 'id' in d &&
                 dragState.drawingId === d.id &&
                 dragState.handle === h.handle);
-            const r = isHandleActive ? 6 : 4.5;
-            if (isHandleActive) {
-              ctx.fillStyle = 'rgba(41, 98, 255, 0.22)';
-              ctx.beginPath();
-              ctx.arc(h.x, h.y, 10, 0, Math.PI * 2);
-              ctx.fill();
-            }
+            const r = isHandleActive ? 5 : 4;
             ctx.fillStyle = '#FFFFFF';
             ctx.strokeStyle = '#2962FF';
-            ctx.lineWidth = 2;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
             ctx.fill();
@@ -4394,16 +4420,10 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 'id' in d &&
                 dragState.drawingId === d.id &&
                 dragState.pointIndex === pIdx);
-            const r = isHandleActive ? 6 : 4.5;
-            if (isHandleActive) {
-              ctx.fillStyle = 'rgba(41, 98, 255, 0.22)';
-              ctx.beginPath();
-              ctx.arc(ax, ay, 10, 0, Math.PI * 2);
-              ctx.fill();
-            }
+            const r = isHandleActive ? 5 : 4;
             ctx.fillStyle = '#FFFFFF';
             ctx.strokeStyle = '#2962FF';
-            ctx.lineWidth = 2;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(ax, ay, r, 0, Math.PI * 2);
             ctx.fill();
@@ -5125,7 +5145,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     }
     if (readOnly) {
       setIsPanning(true);
-      panStartRef.current = { x, startOffset: rightOffsetRef.current };
+      panStartRef.current = {
+        x,
+        y,
+        startOffset: rightOffsetRef.current,
+        startMinPrice: minPrice,
+        startMaxPrice: maxPrice,
+        verticalUnlocked: manualPriceRangeRef.current !== null || !visualSettings.autoScale,
+      };
       return;
     }
     const hitRadius = isTouch ? 18 : 11;
@@ -5296,7 +5323,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
 
       onSelectDrawing(null);
       setIsPanning(true);
-      panStartRef.current = { x, startOffset: rightOffset };
+      panStartRef.current = {
+        x,
+        y,
+        startOffset: rightOffset,
+        startMinPrice: minPrice,
+        startMaxPrice: maxPrice,
+        verticalUnlocked: manualPriceRangeRef.current !== null || !visualSettings.autoScale,
+      };
       if (onChangeVisualSettings && chartStyle !== 'line' && chartStyle !== 'area') {
         candleClickCandidateRef.current = { x, y, moved: false };
       }
@@ -5497,6 +5531,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     if (x > plotWidth) {
       setPriceScaleZoom(1);
       setPriceScaleOffset(0);
+      setManualPriceRange(null);
+      manualPriceRangeRef.current = null;
       onAutoScaleChange?.(true);
       return;
     }
@@ -5901,15 +5937,34 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
 
     if (isDraggingPriceAxis && priceDragStartRef.current) {
       const dy = y - priceDragStartRef.current.y;
-      const factor = Math.exp(dy / 160);
-      const nextZoom = Math.max(0.2, Math.min(6, priceDragStartRef.current.startZoom * factor));
-      setPriceScaleZoom(nextZoom);
+      const factor = Math.max(0.15, Math.min(12, Math.exp(dy / 160)));
+      const { startMinPrice, startMaxPrice } = priceDragStartRef.current;
+      let nextMin: number;
+      let nextMax: number;
+      if (visualSettings.logScale && startMinPrice > 0 && startMaxPrice > startMinPrice) {
+        const logMin = Math.log(startMinPrice);
+        const logMax = Math.log(startMaxPrice);
+        const logMid = (logMin + logMax) / 2;
+        const logHalf = ((logMax - logMin) / 2) * factor;
+        nextMin = Math.max(1e-6, Math.exp(logMid - logHalf));
+        nextMax = Math.max(nextMin + 1e-6, Math.exp(logMid + logHalf));
+      } else {
+        const mid = (startMinPrice + startMaxPrice) / 2;
+        const halfSpan = Math.max(1e-7, ((startMaxPrice - startMinPrice) / 2) * factor);
+        nextMin = mid - halfSpan;
+        nextMax = mid + halfSpan;
+      }
+      const nextRange = { min: nextMin, max: nextMax };
+      manualPriceRangeRef.current = nextRange;
+      setManualPriceRange(nextRange);
+      setPriceScaleZoom(Math.max(0.2, Math.min(6, priceDragStartRef.current.startZoom * factor)));
       onAutoScaleChange?.(false);
       return;
     }
 
     if (isPanning && panStartRef.current) {
       const dx = x - panStartRef.current.x;
+      const dy = y - panStartRef.current.y;
       const barsPerPx = visibleCountRef.current / Math.max(1, plotWidth);
       const nextOffset = clampRightOffset(
         panStartRef.current.startOffset + dx * barsPerPx,
@@ -5918,6 +5973,33 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         defaultRightWhitespace
       );
       setRightOffset(nextOffset);
+
+      // Free 2D dragging: unlock vertical pan once pointer moves >= 6px vertically (or already unlocked)
+      if (!panStartRef.current.verticalUnlocked && Math.abs(dy) >= 6) {
+        panStartRef.current.verticalUnlocked = true;
+        onAutoScaleChange?.(false);
+      }
+      if (panStartRef.current.verticalUnlocked) {
+        const { startMinPrice, startMaxPrice } = panStartRef.current;
+        const fracY = dy / Math.max(1, mainPaneHeight);
+        let nextMin: number;
+        let nextMax: number;
+        if (visualSettings.logScale && startMinPrice > 0 && startMaxPrice > startMinPrice) {
+          const logSpan = Math.log(startMaxPrice / startMinPrice);
+          const mult = Math.exp(fracY * logSpan);
+          nextMin = Math.max(1e-6, startMinPrice * mult);
+          nextMax = Math.max(nextMin + 1e-6, startMaxPrice * mult);
+        } else {
+          const span = Math.max(1e-7, startMaxPrice - startMinPrice);
+          const deltaPrice = fracY * span;
+          nextMin = startMinPrice + deltaPrice;
+          nextMax = startMaxPrice + deltaPrice;
+        }
+        const nextRange = { min: nextMin, max: nextMax };
+        manualPriceRangeRef.current = nextRange;
+        setManualPriceRange(nextRange);
+      }
+
       const now = performance.now();
       velocitySamplesRef.current.push({ t: now, x });
       const cutoff = now - 110;
@@ -5986,7 +6068,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 handle: i,
                 x: ax,
                 y: ay,
-                label: `Anchor #${i + 1}`,
+                label: '',
                 cursor: 'grab',
               };
               break;
@@ -6270,6 +6352,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         y,
         startZoom: priceScaleZoom,
         startOffset: priceScaleOffset,
+        startMinPrice: minPrice,
+        startMaxPrice: maxPrice,
       };
       return;
     }
@@ -6502,7 +6586,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
   const statusVolume = visualSettings.statusVolume ?? true;
   const hasSeriesVolume = useMemo(() => seriesHasVolume(displayCandles), [displayCandles]);
   const showVolumeLegend = statusVolume && hasSeriesVolume;
-  const isManualPriceScale = priceScaleZoom !== 1 || priceScaleOffset !== 0;
+  const isManualPriceScale =
+    manualPriceRange !== null || priceScaleZoom !== 1 || priceScaleOffset !== 0 || !visualSettings.autoScale;
 
   const statusLastDayChange = visualSettings.statusLastDayChange ?? true;
   const isReplayMode = replayMode === 'selecting' || replayMode === 'active';
@@ -7277,27 +7362,6 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         <span>Kestrel</span>
       </div>
 
-      {/* Placement Hint Banner while Drawing */}
-      {activeToolDef && (
-        <div className="pointer-events-none absolute bottom-12 left-3 z-10 px-2.5 py-1 rounded bg-[#2962FF]/90 text-white text-[11px] font-medium shadow">
-          {activeToolDef.hint}
-          {pendingPoints.length > 0 && ` (${pendingPoints.length} point placed)`}
-        </div>
-      )}
-
-      {/* Handle Identifier Tooltip (Take Profit / Stop Loss / Entry Price / Time Boundary) */}
-      {hoveredHandle && (
-        <div
-          style={{
-            left: Math.max(8, Math.min(size.width - 130, hoveredHandle.x + 12)),
-            top: Math.max(8, Math.min(size.height - 40, hoveredHandle.y - 26)),
-          }}
-          className="pointer-events-none absolute z-30 px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-primary)] shadow-md whitespace-nowrap"
-        >
-          {hoveredHandle.label}
-        </div>
-      )}
-
       {/* Live Inline Text Editor Overlay directly at the Drawing's Canvas Coordinate */}
       {inlineLabelEdit && (
         <div
@@ -7934,6 +7998,8 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
             setVisibleCount(DEFAULT_VISIBLE_CANDLES);
             setPriceScaleZoom(1);
             setPriceScaleOffset(0);
+            setManualPriceRange(null);
+            manualPriceRangeRef.current = null;
             onAutoScaleChange?.(true);
             onResetView?.();
           }}
@@ -8008,16 +8074,17 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         </div>
       )}
 
-      {/* Manual Price Scale Reset pill (appears when user dragged price axis out of auto-fit) */}
+      {/* Manual Price Scale Reset pill (appears when user dragged price axis or panned vertically) */}
       {isManualPriceScale && (
         <button
           type="button"
           onClick={() => {
             setPriceScaleZoom(1);
             setPriceScaleOffset(0);
+            setManualPriceRange(null);
+            manualPriceRangeRef.current = null;
             onAutoScaleChange?.(true);
           }}
-          title="Reset price scale to Auto-Fit (or double-click price axis)"
           aria-label="Reset price scale to Auto-Fit"
           className={`absolute right-2 bottom-9 z-20 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold shadow-sm transition-colors cursor-pointer ${
             isLightChart

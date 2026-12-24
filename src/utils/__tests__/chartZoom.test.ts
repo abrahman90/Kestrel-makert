@@ -203,6 +203,8 @@ test('computePositionCandleReach tracks furthest profit/loss candle reach and st
     { entryPrice: 100, takeProfit: 90, stopLoss: 105, startIndex: 0, endIndex: 4 },
     candles
   );
+  assert.equal(shortStop.entered, true);
+  assert.equal(shortStop.entryIndex, 0);
   assert.equal(shortStop.outcome, 'stop');
   assert.equal(shortStop.exitIndex, 2);
   assert.equal(shortStop.exitPrice, 105);
@@ -210,6 +212,35 @@ test('computePositionCandleReach tracks furthest profit/loss candle reach and st
   assert.equal(shortStop.reachedProfitPrice, 98.5);
   assert.equal(shortStop.hasLossReach, true);
   assert.equal(shortStop.reachedLossPrice, 105);
+
+  // Delayed entry touch: left edge is idx 0, but price stays above entry=96 until idx 4
+  const delayedLong = computePositionCandleReach(
+    true,
+    { entryPrice: 96, takeProfit: 110, stopLoss: 90, startIndex: 0, endIndex: 4 },
+    candles
+  );
+  assert.equal(delayedLong.entered, true);
+  assert.equal(delayedLong.entryIndex, 4);
+  assert.equal(delayedLong.outcome, 'stop'); // idx 4 low=90 hits SL=90
+
+  // Never touched entry: entry=80 is below all candle lows -> entered=false (no diagonal, no dark shade)
+  const untouchedLong = computePositionCandleReach(
+    true,
+    { entryPrice: 80, takeProfit: 95, stopLoss: 75, startIndex: 0, endIndex: 4 },
+    candles
+  );
+  assert.equal(untouchedLong.entered, false);
+  assert.equal(untouchedLong.entryIndex, -1);
+  assert.equal(untouchedLong.outcome, 'pending');
+
+  // Untouched short: entry=120 is above all candle highs -> entered=false
+  const untouchedShort = computePositionCandleReach(
+    false,
+    { entryPrice: 120, takeProfit: 105, stopLoss: 125, startIndex: 0, endIndex: 4 },
+    candles
+  );
+  assert.equal(untouchedShort.entered, false);
+  assert.equal(untouchedShort.outcome, 'pending');
 });
 
 test('formatMeasurementDuration formats bars and elapsed time like TradingView', () => {

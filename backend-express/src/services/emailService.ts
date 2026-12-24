@@ -4,7 +4,7 @@ import { config } from '../config.js';
 let cachedTransporter: Transporter | null = null;
 
 function getTransporter(): Transporter | null {
-  if (!config.smtp.host) return null;
+  if (!config.smtp.enabled || !config.smtp.host) return null;
   if (!cachedTransporter) {
     cachedTransporter = nodemailer.createTransport({
       host: config.smtp.host,
@@ -28,7 +28,7 @@ export function escapeHtml(input: string): string {
 }
 
 export function isSmtpConfigured(): boolean {
-  return Boolean(config.smtp.host);
+  return Boolean(config.smtp.enabled && config.smtp.host);
 }
 
 export interface EmailSendOutcome {
@@ -75,6 +75,12 @@ export async function sendEmailWithRetry(params: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       lastErr = msg;
+      console.error('[smtp] Delivery attempt failed:', {
+        to: params.to,
+        attempt,
+        maxAttempts,
+        error: msg,
+      });
       // Do not retry permanent 5xx recipient rejections
       if (/550|551|553|invalid|rejected/i.test(msg)) {
         return { status: 'FAILED', failureReason: msg };

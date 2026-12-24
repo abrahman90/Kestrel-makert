@@ -135,7 +135,7 @@ export function FavoriteDrawingToolbar({
       <div
         role="toolbar"
         aria-label="Favorite drawing tools"
-        className="flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-[#131722]/95 border border-[#2A2E39] shadow-[0_8px_24px_rgba(0,0,0,0.48)] overflow-x-auto no-scrollbar"
+        className="flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-md overflow-x-auto no-scrollbar"
       >
         {/* 6-dot Drag Handle (mouse + touch draggable) */}
         <button

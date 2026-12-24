@@ -1,13 +1,16 @@
 import { Router } from 'express';
+import { config } from '../config.js';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { asyncHandler, HttpError } from '../middleware/errorHandler.js';
 import { alertEngine } from '../services/marketData/alertEngine.js';
-import { buildAlertEmailHtml, sendEmailWithRetry } from '../services/emailService.js';
+import { marketDataEngine } from '../services/marketData/ohlcEngine.js';
+import { buildAlertEmailHtml, isSmtpConfigured, sendEmailWithRetry } from '../services/emailService.js';
 
 export const alertsRouter = Router();
 export const notificationsRouter = Router();
+export const cronRouter = Router();
 
 interface AlertRow {
   id: string;
@@ -69,18 +72,19 @@ alertsRouter.post(
     }
     const methods = Array.isArray(req.body?.notificationMethod)
       ? req.body.notificationMethod
-      : ['In-App'];
+      : ['In-App', 'Email'];
     const expiresAt = req.body?.expiresAt
       ? new Date(String(req.body.expiresAt))
       : new Date(Date.now() + 30 * 24 * 3600 * 1000);
     const note = String(req.body?.note || '');
+    const currentPrice = marketDataEngine.getLivePrice(symbol);
 
     const inserted = await query<AlertRow>(
-      `INSERT INTO price_alerts (user_id, symbol, condition, target_price, notification_method, note, expires_at)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7) RETURNING *`,
-      [req.user!.userId, symbol, condition, targetPrice, JSON.stringify(methods), note, expiresAt]
+      `INSERT INTO price_alerts (user_id, symbol, condition, target_price, notification_method, note, last_price, expires_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8) RETURNING *`,
+      [req.user!.userId, symbol, condition, targetPrice, JSON.stringify(methods), note, currentPrice, expiresAt]
     );
-    void alertEngine.reloadActiveAlerts();
+    await alertEngine.reloadActiveAlerts();
     res.status(201).json(formatAlert(inserted.rows[0]));
   })
 );
@@ -276,3 +280,43 @@ notificationsRouter.post(
     });
   })
 );
+
+notificationsRouter.get(
+  '/email-status',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const uRes = await query<{ email: string; notify_email: boolean }>(
+      `SELECT u.email, COALESCE(s.notify_email, TRUE) AS notify_email
+       FROM users u LEFT JOIN user_settings s ON s.user_id = u.id
+       WHERE u.id = $1`,
+      [req.user!.userId]
+    );
+    res.json({
+      smtpConfigured: isSmtpConfigured(),
+      notifyEmail: uRes.rows[0]?.notify_email ?? true,
+      recipient: uRes.rows[0]?.email ?? '',
+    });
+  })
+);
+
+// Server-side scheduled alert evaluation endpoint (keeps alerts firing even when all browsers are closed)
+const handleEvaluateAlertsCron = asyncHandler(async (req, res) => {
+  if (config.cronSecret) {
+    const authHeader = req.header('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const querySecret = typeof req.query.secret === 'string' ? req.query.secret.trim() : '';
+    if (bearer !== config.cronSecret && querySecret !== config.cronSecret) {
+      throw new HttpError(401, 'UNAUTHORIZED', 'Invalid cron secret');
+    }
+  }
+  const summary = await alertEngine.evaluateAllActiveAlertsNow();
+  res.json({
+    ok: true,
+    smtpConfigured: isSmtpConfigured(),
+    evaluatedAt: new Date().toISOString(),
+    ...summary,
+  });
+});
+
+cronRouter.get('/evaluate-alerts', handleEvaluateAlertsCron);
+cronRouter.post('/evaluate-alerts', handleEvaluateAlertsCron);

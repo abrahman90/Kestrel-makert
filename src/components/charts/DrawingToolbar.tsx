@@ -414,13 +414,13 @@ export function DrawingToolbar({
 
   return (
     <>
-      {/* DESKTOP & TABLET TRADINGVIEW-STYLE VERTICAL DRAWING RAIL (50px) */}
+      {/* DESKTOP & TABLET TRADINGVIEW-STYLE VERTICAL DRAWING RAIL (44px compact) */}
       <div
         ref={railRef}
         role="toolbar"
         aria-label="Chart drawing tools"
         aria-orientation="vertical"
-        className="hidden sm:flex relative w-[50px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex-col items-center justify-between select-none z-30"
+        className="hidden sm:flex relative w-[44px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex-col items-center justify-between select-none z-30"
       >
         {/* Top Tool Groups (1-7) */}
         <div className="w-full py-1.5 flex flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden no-scrollbar">
@@ -760,7 +760,7 @@ export function DrawingToolbar({
           <div
             role="menu"
             style={{ top: menuTop }}
-            className="absolute left-[50px] ml-1 w-48 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
+            className="absolute left-[44px] ml-1 w-48 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
           >
             <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               CURSORS
@@ -804,7 +804,7 @@ export function DrawingToolbar({
           <div
             role="menu"
             style={{ top: menuTop }}
-            className="absolute left-[50px] ml-1 w-[276px] max-h-[72vh] flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50 overflow-hidden"
+            className="absolute left-[44px] ml-1 w-[276px] max-h-[72vh] flex flex-col bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50 overflow-hidden"
           >
             <div className="overflow-y-auto flex-1">{renderSectionedFlyout(activeGroupObj)}</div>
           </div>
@@ -815,7 +815,7 @@ export function DrawingToolbar({
           <div
             role="menu"
             style={{ top: menuTop }}
-            className="absolute left-[50px] ml-1 w-52 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
+            className="absolute left-[44px] ml-1 w-52 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
           >
             <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               MAGNET MODE
@@ -862,7 +862,7 @@ export function DrawingToolbar({
           <div
             role="menu"
             style={{ top: menuTop }}
-            className="absolute left-[50px] ml-1 w-56 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
+            className="absolute left-[44px] ml-1 w-56 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-md shadow-2xl z-50"
           >
             <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               REMOVE OBJECTS

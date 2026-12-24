@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
   Link2,
   Search,
-  Sparkles,
   Star,
   X,
 } from 'lucide-react';
@@ -424,7 +424,7 @@ export function DrawingToolHelpModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-[780px] max-h-[88vh] flex flex-col rounded-2xl bg-[#0D1017] border border-[#242936] text-[#E2E8F0] shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden">
+      <div className="relative w-full max-w-[780px] max-h-[88vh] flex flex-col rounded-md bg-[#161A22] border border-[#262C38] text-[#E2E6EE] shadow-xl overflow-hidden">
         {/* Top Bar with Search Input & Close Button (matching TradingView Knowledge Base) */}
         <div className="px-6 sm:px-9 pt-6 pb-4 flex items-center gap-3 border-b border-[#1C212E] shrink-0">
           <div className="relative flex-1">
@@ -440,7 +440,7 @@ export function DrawingToolHelpModal({
               }}
               placeholder="Just start typing..."
               aria-label="Search drawing tool documentation"
-              className="w-full h-11 pl-10 pr-9 rounded-xl bg-[#0B0E14] border border-[#2B313F] text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-[#2962FF] transition-colors"
+              className="w-full h-10 pl-10 pr-9 rounded bg-[#0F1218] border border-[#262C38] text-sm text-[#E2E6EE] placeholder-[#5C6475] focus:outline-none focus:border-[#2962FF] transition-colors"
             />
             {searchQuery && (
               <button
@@ -580,9 +580,9 @@ export function DrawingToolHelpModal({
                   onUseTool(doc.id);
                   onClose();
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#2962FF] hover:bg-[#1E53E5] text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded bg-[#2962FF] hover:bg-[#1E53E5] text-white text-xs font-semibold transition-colors cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <ArrowUpRight className="w-3.5 h-3.5" />
                 <span>Use {doc.name}</span>
               </button>
             </div>

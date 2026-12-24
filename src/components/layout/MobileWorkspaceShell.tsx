@@ -16,7 +16,6 @@ import {
   Search,
   Settings,
   Shield,
-  Sparkles,
   Sun,
   TrendingUp,
   Users,
@@ -99,25 +98,20 @@ export function MobileWatchlistView({
   }, [instruments, activeWatchlist]);
 
   return (
-    <div className="sm:hidden h-full flex flex-col bg-[#000000] text-[#F1F5F9] overflow-hidden">
+    <div className="sm:hidden h-full flex flex-col bg-[#0F1218] text-[#E2E6EE] overflow-hidden">
       {/* Top Header */}
-      <div className="px-4 pt-3 pb-2.5 flex items-center justify-between gap-2 shrink-0">
-        <div className="text-sm font-bold tracking-tight text-white flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-[#2962FF]" />
-          <span>Kestrel</span>
-        </div>
-
-        <div className="px-3.5 py-1 rounded-full bg-[#161922] border border-[#2962FF]/45 text-xs font-semibold text-white">
-          Markets Live
+      <div className="px-3 py-2.5 border-b border-[#262C38] bg-[#161A22] flex items-center justify-between gap-2 shrink-0">
+        <div className="text-sm font-semibold tracking-tight text-[#E2E6EE]">
+          Watchlist
         </div>
 
         <button
           type="button"
           aria-label="Search symbols"
           onClick={() => setIsSearchModalOpen(true)}
-          className="w-9 h-9 rounded-full flex items-center justify-center text-[#E2E8F0] hover:bg-white/10 cursor-pointer"
+          className="w-8 h-8 rounded flex items-center justify-center text-[#8B93A3] hover:text-white hover:bg-[#1C212B] cursor-pointer"
         >
-          <Search className="w-5 h-5" />
+          <Search className="w-[18px] h-[18px]" />
         </button>
       </div>
 
@@ -245,18 +239,18 @@ export function MobileMenuView({
   const activeAlertsCount = alerts.filter((a) => a.status === 'Active').length;
 
   return (
-    <div className="sm:hidden h-full flex flex-col bg-[#000000] text-[#F1F5F9] overflow-y-auto px-4 pt-3 pb-6 space-y-4">
+    <div className="sm:hidden h-full flex flex-col bg-[#0F1218] text-[#E2E6EE] overflow-y-auto px-3 pt-3 pb-6 space-y-3">
       {/* Top Icons Row (Notifications & Settings) */}
       <div className="flex items-center justify-between">
         <button
           type="button"
           aria-label="Alerts and notifications"
           onClick={() => onNavigate('alerts')}
-          className="relative w-10 h-10 rounded-full flex items-center justify-center text-[#E2E8F0] hover:bg-white/10 cursor-pointer"
+          className="relative w-9 h-9 rounded flex items-center justify-center text-[#E2E6EE] hover:bg-[#1C212B] cursor-pointer"
         >
-          <Bell className="w-5 h-5" />
+          <Bell className="w-[18px] h-[18px]" />
           {unreadNotifications > 0 && (
-            <span className="w-2 h-2 rounded-full bg-[#F23645] absolute top-2 right-2.5" />
+            <span className="w-2 h-2 rounded-full bg-[#F23645] absolute top-2 right-2" />
           )}
         </button>
 
@@ -264,9 +258,9 @@ export function MobileMenuView({
           type="button"
           aria-label="Account settings"
           onClick={() => onNavigate('settings')}
-          className="w-10 h-10 rounded-full flex items-center justify-center text-[#E2E8F0] hover:bg-white/10 cursor-pointer"
+          className="w-9 h-9 rounded flex items-center justify-center text-[#E2E6EE] hover:bg-[#1C212B] cursor-pointer"
         >
-          <Settings className="w-5 h-5" />
+          <Settings className="w-[18px] h-[18px]" />
         </button>
       </div>
 
@@ -274,7 +268,7 @@ export function MobileMenuView({
       <button
         type="button"
         onClick={() => onNavigate('settings')}
-        className="w-full rounded-2xl bg-[#161922] border border-[#242936] p-4 text-left space-y-4 cursor-pointer"
+        className="w-full rounded-md bg-[#161A22] border border-[#262C38] p-3.5 text-left space-y-3 cursor-pointer"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -285,124 +279,120 @@ export function MobileMenuView({
               size="md"
             />
             <div className="min-w-0">
-              <div className="text-[16px] font-bold text-white truncate">
+              <div className="text-[15px] font-semibold text-[#E2E6EE] truncate">
                 {authUser?.fullName || authUser?.email?.split('@')[0] || 'Trader'}
               </div>
-              <span className="inline-block mt-1 px-2 py-0.5 rounded border border-dashed border-[#4B5563] text-[10px] font-semibold tracking-wider text-[#94A3B8]">
+              <span className="inline-block mt-1 px-1.5 py-0.5 rounded border border-[#323949] text-[10px] font-mono font-semibold tracking-wider text-[#8B93A3]">
                 {planLabel}
               </span>
             </div>
           </div>
-          <ChevronRight className="w-4 h-4 text-[#64748B] shrink-0" />
+          <ChevronRight className="w-4 h-4 text-[#5C6475] shrink-0" />
         </div>
 
-        <div className="grid grid-cols-3 gap-2 pt-1">
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#262C38]">
           <div>
-            <div className="text-[17px] font-bold text-white">{activeAlertsCount}</div>
-            <div className="text-[11.5px] text-[#8A94A6]">Active Alerts</div>
+            <div className="text-[15px] font-mono tabular-nums font-semibold text-[#E2E6EE]">
+              {activeAlertsCount}
+            </div>
+            <div className="text-[11px] text-[#8B93A3]">Active Alerts</div>
           </div>
           <div>
-            <div className="text-[17px] font-bold text-white">{watchlists.length}</div>
-            <div className="text-[11.5px] text-[#8A94A6]">Watchlists</div>
+            <div className="text-[15px] font-mono tabular-nums font-semibold text-[#E2E6EE]">
+              {watchlists.length}
+            </div>
+            <div className="text-[11px] text-[#8B93A3]">Watchlists</div>
           </div>
           <div>
-            <div className="text-[17px] font-bold text-white">{holdings.length}</div>
-            <div className="text-[11.5px] text-[#8A94A6]">Positions</div>
+            <div className="text-[15px] font-mono tabular-nums font-semibold text-[#E2E6EE]">
+              {holdings.length}
+            </div>
+            <div className="text-[11px] text-[#8B93A3]">Positions</div>
           </div>
         </div>
       </button>
 
-      {/* 2-Column Action Cards */}
-      <div className="grid grid-cols-2 gap-3">
+      {/* 2-Column Workspace Shortcuts */}
+      <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={() => onNavigate('portfolio')}
-          className="rounded-2xl bg-[#161922] border border-[#242936] p-4 text-left space-y-2 active:bg-[#1E2330] cursor-pointer"
+          className="rounded-md bg-[#161A22] border border-[#262C38] p-3 text-left space-y-1.5 active:bg-[#1C212B] cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#94A3B8]">
-            <Briefcase className="w-5 h-5" />
+          <div className="flex items-center justify-between text-[#8B93A3]">
+            <Briefcase className="w-[18px] h-[18px]" />
             <ChevronRight className="w-4 h-4" />
           </div>
-          <div className="text-[15px] font-bold text-white">Portfolio</div>
-          <div className="text-[12px] text-[#8A94A6] leading-snug">
-            Track cash, holdings &amp; P&amp;L
+          <div className="text-[13.5px] font-semibold text-[#E2E6EE]">Portfolio</div>
+          <div className="text-[11.5px] text-[#8B93A3] leading-snug">
+            Cash, holdings &amp; P&amp;L
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('alerts')}
-          className="rounded-2xl bg-[#161922] border border-[#242936] p-4 text-left space-y-2 active:bg-[#1E2330] cursor-pointer"
+          className="rounded-md bg-[#161A22] border border-[#262C38] p-3 text-left space-y-1.5 active:bg-[#1C212B] cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#94A3B8]">
-            <Bell className="w-5 h-5" />
+          <div className="flex items-center justify-between text-[#8B93A3]">
+            <Bell className="w-[18px] h-[18px]" />
             <ChevronRight className="w-4 h-4" />
           </div>
-          <div className="text-[15px] font-bold text-white">Price Alerts</div>
-          <div className="text-[12px] text-[#8A94A6] leading-snug">
-            Sound, email &amp; push triggers
+          <div className="text-[13.5px] font-semibold text-[#E2E6EE]">Price Alerts</div>
+          <div className="text-[11.5px] text-[#8B93A3] leading-snug">
+            Sound, email &amp; log
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('screener')}
-          className="rounded-2xl bg-[#161922] border border-[#242936] p-4 text-left space-y-2 active:bg-[#1E2330] cursor-pointer"
+          className="rounded-md bg-[#161A22] border border-[#262C38] p-3 text-left space-y-1.5 active:bg-[#1C212B] cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#94A3B8]">
-            <Filter className="w-5 h-5" />
+          <div className="flex items-center justify-between text-[#8B93A3]">
+            <Filter className="w-[18px] h-[18px]" />
             <ChevronRight className="w-4 h-4" />
           </div>
-          <div className="text-[15px] font-bold text-white">Screener</div>
-          <div className="text-[12px] text-[#8A94A6] leading-snug">
-            Filter FX, Crypto &amp; Stocks
+          <div className="text-[13.5px] font-semibold text-[#E2E6EE]">Screener</div>
+          <div className="text-[11.5px] text-[#8B93A3] leading-snug">
+            FX, Crypto &amp; Stocks
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('calendar')}
-          className="rounded-2xl bg-[#161922] border border-[#242936] p-4 text-left space-y-2 active:bg-[#1E2330] cursor-pointer"
+          className="rounded-md bg-[#161A22] border border-[#262C38] p-3 text-left space-y-1.5 active:bg-[#1C212B] cursor-pointer"
         >
-          <div className="flex items-center justify-between text-[#94A3B8]">
-            <Calendar className="w-5 h-5" />
+          <div className="flex items-center justify-between text-[#8B93A3]">
+            <Calendar className="w-[18px] h-[18px]" />
             <ChevronRight className="w-4 h-4" />
           </div>
-          <div className="text-[15px] font-bold text-white">Calendar</div>
-          <div className="text-[12px] text-[#8A94A6] leading-snug">
-            Macro news &amp; economic events
+          <div className="text-[13.5px] font-semibold text-[#E2E6EE]">Calendar</div>
+          <div className="text-[11.5px] text-[#8B93A3] leading-snug">
+            Economic schedule
           </div>
         </button>
       </div>
 
-      {/* Promo / Admin Banner */}
-      {onOpenAdmin ? (
+      {/* Admin Portal Link (shown strictly for admins; zero promo banners) */}
+      {onOpenAdmin && (
         <button
           type="button"
           onClick={onOpenAdmin}
-          className="w-full rounded-2xl bg-gradient-to-r from-[#1E293B] via-[#1D2B4E] to-[#2962FF]/40 border border-[#2962FF]/35 p-4 flex items-center justify-between text-left cursor-pointer"
+          className="w-full rounded-md bg-[#161A22] border border-[#2962FF]/50 p-3 flex items-center justify-between text-left cursor-pointer"
         >
           <div>
-            <div className="text-[15px] font-bold text-white flex items-center gap-1.5">
-              <Shield className="w-4 h-4 text-[#4B83FF]" />
+            <div className="text-[13.5px] font-semibold text-[#E2E6EE] flex items-center gap-1.5">
+              <Shield className="w-4 h-4 text-[#2962FF]" />
               <span>Admin Operations Portal</span>
             </div>
-            <div className="text-[12px] text-[#CBD5E1] mt-0.5">
-              Chart performance, feeds &amp; user management
+            <div className="text-[11.5px] text-[#8B93A3] mt-0.5">
+              Chart metrics, feeds &amp; user management
             </div>
           </div>
-          <ChevronRight className="w-5 h-5 text-white shrink-0" />
+          <ChevronRight className="w-4 h-4 text-[#8B93A3] shrink-0" />
         </button>
-      ) : (
-        <div className="w-full rounded-2xl bg-gradient-to-r from-[#1E2230] via-[#262042] to-[#3B2667] border border-[#3B3058] p-4 flex items-center justify-between">
-          <div>
-            <div className="text-[15px] font-bold text-white">Supercharge your trading</div>
-            <div className="text-[12px] text-[#CBD5E1] mt-0.5">
-              5,000-bar history, Pine Script &amp; instant alerts
-            </div>
-          </div>
-          <Sparkles className="w-6 h-6 text-[#A855F7] shrink-0" />
-        </div>
       )}
 
       {/* List Actions */}

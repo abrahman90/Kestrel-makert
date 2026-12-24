@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { BellPlus, CandlestickChart, RotateCcw, Trash2 } from 'lucide-react';
+import { BellPlus, CandlestickChart, Mail, RotateCcw, Trash2 } from 'lucide-react';
+import { kestrelApi } from '../../api/kestrelApi';
 import { usePlatform } from '../../context/PlatformContext';
 import { AlertStatus } from '../../types/market';
 import { formatPrice } from '../../utils/indicators';
@@ -17,9 +18,40 @@ export function AlertsScreen() {
     deleteAlert,
     reactivateAlert,
     openChart,
+    pushToast,
   } = usePlatform();
 
   const [tab, setTab] = useState<AlertTab>('All');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
+  const handleSendTestEmail = async () => {
+    setSendingTestEmail(true);
+    try {
+      const res = await kestrelApi.sendTestAlertEmail();
+      await refreshNotifications();
+      if (res.status === 'SENT') {
+        pushToast({
+          title: 'Test email sent',
+          description: `Delivered to ${res.recipient}`,
+          variant: 'success',
+        });
+      } else {
+        pushToast({
+          title: `Email ${res.status.toLowerCase()}`,
+          description: res.message,
+          variant: 'warning',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Test email failed',
+        description: err instanceof Error ? err.message : 'Unable to send test email',
+        variant: 'error',
+      });
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
 
   const counts = useMemo(
     () => ({
@@ -48,10 +80,20 @@ export function AlertsScreen() {
           </p>
         </div>
 
-        <Button variant="primary" onClick={() => openCreateAlertModal()}>
-          <BellPlus className="w-3.5 h-3.5" />
-          Create Alert
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            disabled={sendingTestEmail}
+            onClick={() => void handleSendTestEmail()}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            {sendingTestEmail ? 'Sending…' : 'Send test email'}
+          </Button>
+          <Button variant="primary" onClick={() => openCreateAlertModal()}>
+            <BellPlus className="w-3.5 h-3.5" />
+            Create Alert
+          </Button>
+        </div>
       </div>
 
       {/* Summary Strip */}
