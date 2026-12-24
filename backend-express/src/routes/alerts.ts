@@ -46,6 +46,10 @@ alertsRouter.get(
   '/',
   requireAuth,
   asyncHandler(async (req, res) => {
+    const evaluateFlag = String(req.query.evaluate || '').trim().toLowerCase();
+    if (evaluateFlag === '1' || evaluateFlag === 'true') {
+      await alertEngine.evaluateUserActiveAlertsNow(req.user!.userId);
+    }
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const r = status
       ? await query<AlertRow>(
@@ -56,6 +60,7 @@ alertsRouter.get(
           'SELECT * FROM price_alerts WHERE user_id = $1 ORDER BY created_at DESC',
           [req.user!.userId]
         );
+    res.setHeader('Cache-Control', 'no-store');
     res.json(r.rows.map(formatAlert));
   })
 );

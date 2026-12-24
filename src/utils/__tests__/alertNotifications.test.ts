@@ -4,7 +4,9 @@ import {
   AlertNotificationCoordinator,
   AlertSoundEngineLike,
   AudioUnlockState,
+  buildAlertTriggerId,
   CoalescedAlertToast,
+  detectNewlyTriggeredAlerts,
   WebAudioAlertSoundEngine,
 } from '../alertSoundManager';
 import { showDesktopAlertNotification } from '../desktopNotification';
@@ -240,5 +242,108 @@ describe('alertSoundManager & desktopNotification (Part 1)', () => {
     assert.equal(engine.getState(), 'unlocked');
     assert.equal(engine.playChime(70), true);
     assert.equal(oscStarted, 2); // two-tone chime
+  });
+
+  it('replays chime after auto-resuming an idle suspended AudioContext once previously unlocked', async () => {
+    let ctxState: 'suspended' | 'running' = 'running';
+    let oscStarted = 0;
+
+    const fakeCtx = {
+      get state() {
+        return ctxState;
+      },
+      currentTime: 0,
+      destination: {} as AudioNode,
+      resume: async () => {
+        ctxState = 'running';
+      },
+      createOscillator: () =>
+        ({
+          type: 'triangle',
+          frequency: { setValueAtTime: () => {} },
+          connect: () => {},
+          start: () => {
+            oscStarted += 1;
+          },
+          stop: () => {},
+        }) as unknown as OscillatorNode,
+      createGain: () =>
+        ({
+          gain: {
+            setValueAtTime: () => {},
+            exponentialRampToValueAtTime: () => {},
+          },
+          connect: () => {},
+        }) as unknown as GainNode,
+    };
+
+    const engine = new WebAudioAlertSoundEngine(() => fakeCtx);
+    await engine.unlock();
+    // Simulate Chrome auto-suspending an idle AudioContext before an alert triggers
+    ctxState = 'suspended';
+    assert.equal(engine.playChime(80), true);
+    await Promise.resolve();
+    assert.equal(oscStarted, 2);
+  });
+
+  it('detects newly triggered alerts from serverless polling, ignores seeded history, and dedupes with WS', () => {
+    const sound = createStubSoundEngine('unlocked');
+    const toasts: CoalescedAlertToast[] = [];
+    const coord = new AlertNotificationCoordinator({
+      soundEngine: sound.engine,
+      nowMs: () => 50_000,
+      isDocumentHidden: () => false,
+      getPreferences: () => ({ notifyInApp: true, notifySound: true, notifySoundVolume: 85 }),
+      onToast: (t) => toasts.push(t),
+      onDesktopNotification: () => {},
+    });
+
+    const oldTriggered = {
+      id: 'a-old',
+      symbol: 'EUR/USD',
+      condition: 'Crossing Up',
+      targetPrice: 1.08,
+      status: 'Triggered',
+      version: 2,
+      triggeredAt: '2026-12-23T09:00:00Z',
+    };
+    const newlyTriggered = {
+      id: 'a-new',
+      symbol: 'GBP/USD',
+      condition: 'Crossing Up',
+      targetPrice: 1.27688,
+      status: 'Triggered',
+      version: 2,
+      triggeredAt: '2026-12-24T09:32:00Z',
+    };
+
+    // Seed pre-existing triggered alert on bootstrap so page reload never replays sound
+    coord.seedSeenTrigger(buildAlertTriggerId(oldTriggered));
+
+    const detected = detectNewlyTriggeredAlerts([oldTriggered, newlyTriggered], (id) =>
+      coord.hasSeenTrigger(id)
+    );
+    assert.equal(detected.length, 1);
+    assert.equal(detected[0].alert.id, 'a-new');
+    assert.equal(detected[0].triggerId, 'alert:a-new:v2');
+
+    // Fire sound & toast for the newly triggered alert
+    const res = coord.handleIncomingAlert({
+      triggerId: detected[0].triggerId,
+      alertId: detected[0].alert.id,
+      symbol: detected[0].alert.symbol,
+      condition: detected[0].alert.condition,
+      targetPrice: String(detected[0].alert.targetPrice),
+      message: 'GBP/USD Crossing Up 1.27688',
+    });
+    assert.equal(res.soundPlayed, true);
+    assert.deepEqual(sound.playedVolumes, [85]);
+    assert.equal(toasts.length, 1);
+
+    // Next poll or WS frame with the same deterministic triggerId must NOT replay sound
+    const detectedAgain = detectNewlyTriggeredAlerts([oldTriggered, newlyTriggered], (id) =>
+      coord.hasSeenTrigger(id)
+    );
+    assert.equal(detectedAgain.length, 0);
   });
 });

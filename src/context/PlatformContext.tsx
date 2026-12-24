@@ -32,6 +32,8 @@ import {
   AlertNotificationCoordinator,
   alertSoundEngine,
   AudioUnlockState,
+  buildAlertTriggerId,
+  detectNewlyTriggeredAlerts,
 } from '../utils/alertSoundManager';
 import { chartTelemetry } from '../utils/chartTelemetry';
 import { ActivePineScript } from '../utils/pineScriptEngine';
@@ -380,6 +382,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   liveTickSimulationRef.current = settings.liveTickSimulation;
   const settingsRef = useRef<UserSettingsState>(settings);
   settingsRef.current = settings;
+  const alertsRef = useRef<PriceAlert[]>(alerts);
+  alertsRef.current = alerts;
+  const alertsBootstrappedRef = useRef<boolean>(false);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const lastPongAtRef = useRef<number>(0);
 
@@ -583,6 +588,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     setScreenerPresets([]);
     setNotifications([]);
     setUnreadNotifications(0);
+    alertsBootstrappedRef.current = false;
     alertCoordinatorRef.current?.reset();
     setSettings(DEFAULT_SETTINGS);
   }, []);
@@ -656,7 +662,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (alertsRes.status === 'fulfilled') setAlerts(alertsRes.value);
+      if (alertsRes.status === 'fulfilled') {
+        const initialAlerts = alertsRes.value;
+        for (const al of initialAlerts) {
+          if (al.status === 'Triggered') {
+            alertCoordinatorRef.current?.seedSeenTrigger(buildAlertTriggerId(al));
+          }
+        }
+        alertsBootstrappedRef.current = true;
+        setAlerts(initialAlerts);
+      }
       if (newsRes.status === 'fulfilled') setNews(newsRes.value);
       if (newsStatusRes.status === 'fulfilled') setNewsStatus(newsStatusRes.value);
       if (calendarRes.status === 'fulfilled') setEconomicEvents(calendarRes.value);
@@ -1652,6 +1667,95 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authUser, wsConnected]);
 
+  // Server-synced alert trigger watcher (essential on Vercel Serverless where WS is offline,
+  // and acts as a deduped safety net when WS is connected) so alert sound + toast + desktop
+  // notifications always fire alongside server-side email notifications.
+  useEffect(() => {
+    if (!authUserId) return;
+    let disposed = false;
+    let timerId: number | null = null;
+    let inFlight = false;
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const delayMs = wsConnected ? 15_000 : hidden ? 4_000 : 2_500;
+      timerId = window.setTimeout(pollAlerts, delayMs);
+    };
+
+    const pollAlerts = () => {
+      if (disposed || inFlight) {
+        scheduleNext();
+        return;
+      }
+      if (!alertsBootstrappedRef.current) {
+        scheduleNext();
+        return;
+      }
+      const hasActive = alertsRef.current.some((a) => a.status === 'Active');
+      if (!hasActive) {
+        scheduleNext();
+        return;
+      }
+
+      inFlight = true;
+      kestrelApi
+        .listAlerts(undefined, { evaluate: !wsConnected })
+        .then((freshAlerts) => {
+          if (disposed) return;
+          const coord = alertCoordinatorRef.current;
+          const newlyTriggered = coord
+            ? detectNewlyTriggeredAlerts(freshAlerts, (id) => coord.hasSeenTrigger(id))
+            : [];
+
+          if (newlyTriggered.length > 0 && coord) {
+            setAlerts(freshAlerts);
+            let unDedupedCount = 0;
+            for (const { alert, triggerId } of newlyTriggered) {
+              const liveInst = instrumentsRef.current.find((i) => i.symbol === alert.symbol);
+              const triggeredPriceStr =
+                liveInst && Number.isFinite(liveInst.price)
+                  ? String(liveInst.price)
+                  : String(alert.targetPrice);
+              const outcome = coord.handleIncomingAlert({
+                triggerId,
+                alertId: alert.id,
+                symbol: alert.symbol,
+                condition: alert.condition,
+                targetPrice: String(alert.targetPrice),
+                triggeredPrice: triggeredPriceStr,
+                triggeredAt: alert.triggeredAt,
+                message: `${alert.symbol} ${alert.condition} ${alert.targetPrice}`,
+              });
+              if (!outcome.deduped) {
+                unDedupedCount += 1;
+              }
+            }
+            if (unDedupedCount > 0) {
+              setUnreadNotifications((c) => c + unDedupedCount);
+              kestrelApi
+                .listNotifications({ page: 0, size: 40 })
+                .then((page) => {
+                  if (!disposed) setNotifications(page.items);
+                })
+                .catch(() => {});
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          scheduleNext();
+        });
+    };
+
+    scheduleNext();
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [authUserId, wsConnected]);
+
   // Trigger an immediate live quote fetch whenever the user switches symbols while WS is offline
   useEffect(() => {
     if (!authUser || wsConnected || !selectedSymbol) return;
@@ -1804,6 +1908,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         notifyInApp: merged.notifyInApp,
         notifyEmail: merged.notifyEmail,
         notifySound: merged.notifySound,
+        notifySoundVolume: merged.notifySoundVolume ?? 70,
         notifyEconomicHigh: merged.notifyEconomicHigh,
         language: merged.language || 'English (US)',
       };

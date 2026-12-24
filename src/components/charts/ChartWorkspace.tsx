@@ -4717,11 +4717,21 @@ export function ChartWorkspace({
         notifySound={settings.notifySound}
         onApply={(next) => {
           setVisualSettings(next);
+          const soundPatch: { notifySound?: boolean; notifySoundVolume?: number } = {};
           if (
             typeof next.alertVolumeEnabled === 'boolean' &&
             next.alertVolumeEnabled !== settings.notifySound
           ) {
-            updateSettings({ notifySound: next.alertVolumeEnabled });
+            soundPatch.notifySound = next.alertVolumeEnabled;
+          }
+          if (
+            typeof next.alertVolumeLevel === 'number' &&
+            next.alertVolumeLevel !== (settings.notifySoundVolume ?? 70)
+          ) {
+            soundPatch.notifySoundVolume = next.alertVolumeLevel;
+          }
+          if (Object.keys(soundPatch).length > 0) {
+            updateSettings(soundPatch);
           }
         }}
         onClose={() => setSettingsModalOpen(false)}

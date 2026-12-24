@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { query } from '../../db/pool.js';
 import { config } from '../../config.js';
 import { SlidingWindowLimiter } from '../../cache/memoryStore.js';
@@ -65,6 +64,7 @@ class AlertEvaluationEngine {
   private lastPriceBySymbol = new Map<string, number>();
   private activeAlertsBySymbol = new Map<string, ActiveAlertRow[]>();
   private emailRateLimiter = new SlidingWindowLimiter();
+  private userEvalLastAt = new Map<string, number>();
   private refreshTimer: NodeJS.Timeout | null = null;
   private started = false;
 
@@ -179,6 +179,67 @@ class AlertEvaluationEngine {
     return summary;
   }
 
+  /**
+   * Evaluates a single user's active alerts on demand (used by serverless REST polling
+   * so both email delivery and client-side alert sound fire within seconds without WebSockets).
+   */
+  async evaluateUserActiveAlertsNow(userId: string): Promise<number> {
+    const now = Date.now();
+    const last = this.userEvalLastAt.get(userId) ?? 0;
+    if (now - last < 1_500) {
+      return 0;
+    }
+    this.userEvalLastAt.set(userId, now);
+
+    const res = await query<ActiveAlertRow>(
+      `SELECT id, user_id, symbol, condition, target_price, notification_method, last_price, version, expires_at
+       FROM price_alerts
+       WHERE user_id = $1 AND status = 'Active' AND expires_at > NOW()`,
+      [userId]
+    );
+    if (res.rows.length === 0) return 0;
+
+    const symbols = [...new Set(res.rows.map((r) => r.symbol))];
+    await marketDataEngine.refreshQuotesForSymbols(symbols, 1_000);
+
+    let triggeredCount = 0;
+    for (const alert of res.rows) {
+      const livePrice = marketDataEngine.getLivePrice(alert.symbol);
+      if (livePrice === null || !Number.isFinite(livePrice) || livePrice <= 0) continue;
+
+      const prevPrice =
+        alert.last_price !== null && alert.last_price !== undefined
+          ? Number(alert.last_price)
+          : (this.lastPriceBySymbol.get(alert.symbol) ?? null);
+      this.lastPriceBySymbol.set(alert.symbol, livePrice);
+
+      const matched = evaluateAlertCondition(
+        alert.condition,
+        Number(alert.target_price),
+        livePrice,
+        prevPrice
+      );
+
+      if (!matched) {
+        await query(
+          `UPDATE price_alerts SET last_price = $2 WHERE id = $1 AND status = 'Active'`,
+          [alert.id, livePrice]
+        ).catch(() => {});
+        continue;
+      }
+
+      const result = await this.claimAndDispatchAlert(alert, livePrice, process.env.VERCEL === '1');
+      if (result.claimed) {
+        triggeredCount += 1;
+      }
+    }
+
+    if (triggeredCount > 0) {
+      await this.reloadActiveAlerts();
+    }
+    return triggeredCount;
+  }
+
   private async onTick(tick: TickEventPayload): Promise<void> {
     // Freshness guard: never trigger alerts from stale/backlogged ticks
     const ageSec = Math.floor(Date.now() / 1000) - tick.time;
@@ -232,8 +293,8 @@ class AlertEvaluationEngine {
       (this.activeAlertsBySymbol.get(alert.symbol) ?? []).filter((a) => a.id !== alert.id)
     );
 
-    const triggerEventId = crypto.randomUUID();
     const deterministicKeyPrefix = `alert:${alert.id}:v${triggeredVersion}`;
+    const triggerEventId = deterministicKeyPrefix;
     const triggeredAtIso = new Date().toISOString();
     const message = `${alert.symbol} ${alert.condition} ${alert.target_price} (triggered at ${triggeredPrice})`;
 

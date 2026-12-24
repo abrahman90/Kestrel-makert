@@ -4982,46 +4982,94 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       ctx.restore();
     }
 
-    // Crosshair & Magnet Indicator
+    // Crosshair, Active Drawing Cursor Dot (Point 1 -> Point 2) & Magnet Indicator
+    const isDrawingMode = activeTool !== 'cursor';
     const showCrosshairLines =
       crosshairEnabled && !(activeTool === 'cursor' && cursorMode === 'arrow');
+
+    // Draw crisp blue anchor dots on already-placed pendingPoints while drawing Point 1 -> Point 2
+    if (isDrawingMode && pendingPoints.length > 0) {
+      ctx.save();
+      for (const pt of pendingPoints) {
+        const px = pointToX(pt);
+        const py = priceToY(pt.price);
+        if (px < -10 || px > plotWidth + 10 || py < topPad - 10 || py > topPad + mainPaneHeight + 10) {
+          continue;
+        }
+        ctx.fillStyle = '#2962FF';
+        ctx.strokeStyle = effectiveChartTheme === 'dark' ? '#FFFFFF' : '#FFFFFF';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(px, py, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     if (
-      showCrosshairLines &&
+      (showCrosshairLines || isDrawingMode) &&
       hoverPos &&
       hoverPos.x <= plotWidth &&
       hoverPos.y <= size.height - timeAxisHeight
     ) {
-      const snapped = resolvedMagnet !== 'off' ? getChartPoint(hoverPos.x, hoverPos.y) : null;
+      const snapped =
+        isDrawingMode && pendingPoints.length === 1
+          ? applyShiftConstraintIfNeeded(
+              activeTool,
+              pendingPoints[0],
+              hoverPos.x,
+              hoverPos.y,
+              shiftKeyRef.current
+            )
+          : resolvedMagnet !== 'off'
+            ? getChartPoint(hoverPos.x, hoverPos.y)
+            : null;
       const cx = snapped ? indexToX(snapped.index) : hoverPos.x;
       const cy = snapped ? priceToY(snapped.price) : hoverPos.y;
 
-      ctx.save();
-      ctx.strokeStyle = visualSettings.crosshairColor?.trim() || palette.crosshair;
-      ctx.lineWidth = 1;
-      applyLineStyle(ctx, visualSettings.crosshairStyle ?? 'dashed');
-      ctx.beginPath();
-      ctx.moveTo(Math.round(cx) + 0.5, topPad);
-      ctx.lineTo(Math.round(cx) + 0.5, size.height - timeAxisHeight);
-      if (cy <= topPad + mainPaneHeight) {
-        ctx.moveTo(0, Math.round(cy) + 0.5);
-        ctx.lineTo(plotWidth, Math.round(cy) + 0.5);
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      if (resolvedMagnet !== 'off' && snapped && cy <= topPad + mainPaneHeight) {
+      if (showCrosshairLines) {
         ctx.save();
-        ctx.fillStyle = resolvedMagnet === 'strong' ? '#2962FF' : '#FFFFFF';
-        ctx.strokeStyle = '#2962FF';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = visualSettings.crosshairColor?.trim() || palette.crosshair;
+        ctx.lineWidth = 1;
+        applyLineStyle(ctx, visualSettings.crosshairStyle ?? 'dashed');
         ctx.beginPath();
-        ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(Math.round(cx) + 0.5, topPad);
+        ctx.lineTo(Math.round(cx) + 0.5, size.height - timeAxisHeight);
+        if (cy <= topPad + mainPaneHeight) {
+          ctx.moveTo(0, Math.round(cy) + 0.5);
+          ctx.lineTo(plotWidth, Math.round(cy) + 0.5);
+        }
         ctx.stroke();
         ctx.restore();
       }
 
       if (cy <= topPad + mainPaneHeight) {
+        if (resolvedMagnet !== 'off' && snapped) {
+          ctx.save();
+          ctx.fillStyle = resolvedMagnet === 'strong' || isDrawingMode ? '#2962FF' : '#FFFFFF';
+          ctx.strokeStyle = '#2962FF';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        } else if (isDrawingMode) {
+          // TradingView-style crisp blue cursor point/dot from Point 1 to Point 2
+          ctx.save();
+          ctx.fillStyle = '#2962FF';
+          ctx.strokeStyle = effectiveChartTheme === 'dark' ? '#FFFFFF' : 'rgba(255, 255, 255, 0.9)';
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      if (showCrosshairLines && cy <= topPad + mainPaneHeight) {
         const hoverPrice = yToPrice(cy);
         ctx.fillStyle = palette.crosshairBadgeBg;
         ctx.fillRect(plotWidth + 1, cy - 9, priceAxisWidth - 3, 18);
@@ -5032,19 +5080,21 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         ctx.fillText(formatYAxisPrice(hoverPrice), plotWidth + 7, cy);
       }
 
-      const idx = xToIndex(hoverPos.x);
-      const hc = displayCandles[idx];
-      if (hc) {
-        const ts = formatCrosshairTimestamp(hc.time, timeframe, effectiveTimeZone);
-        const tw = ctx.measureText(ts).width + 14;
-        const tx = Math.max(2, Math.min(plotWidth - tw, cx - tw / 2));
-        ctx.fillStyle = palette.crosshairBadgeBg;
-        ctx.fillRect(tx, size.height - timeAxisHeight + 1, tw, timeAxisHeight - 3);
-        ctx.fillStyle = palette.crosshairBadgeText;
-        ctx.font = '10px "IBM Plex Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(ts, tx + tw / 2, size.height - timeAxisHeight / 2);
+      if (showCrosshairLines) {
+        const idx = xToIndex(snapped ? cx : hoverPos.x);
+        const hc = displayCandles[idx];
+        if (hc) {
+          const ts = formatCrosshairTimestamp(hc.time, timeframe, effectiveTimeZone);
+          const tw = ctx.measureText(ts).width + 14;
+          const tx = Math.max(2, Math.min(plotWidth - tw, cx - tw / 2));
+          ctx.fillStyle = palette.crosshairBadgeBg;
+          ctx.fillRect(tx, size.height - timeAxisHeight + 1, tw, timeAxisHeight - 3);
+          ctx.fillStyle = palette.crosshairBadgeText;
+          ctx.font = '10px "IBM Plex Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ts, tx + tw / 2, size.height - timeAxisHeight / 2);
+        }
       }
     }
     })(
@@ -7362,7 +7412,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
         <span>Kestrel</span>
       </div>
 
-      {/* Live Inline Text Editor Overlay directly at the Drawing's Canvas Coordinate */}
+      {/* Live Inline Text Editor Overlay directly at the Drawing's Canvas Coordinate (TradingView style: clean borderless "Add text") */}
       {inlineLabelEdit && (
         <div
           style={{
@@ -7406,77 +7456,130 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
               );
               setInlineLabelEdit(null);
             }}
-            placeholder="Type text (e.g. BOS, CHOCH)..."
-            aria-label="Edit drawing label text"
+            placeholder="Add text"
+            aria-label="Add text"
             style={{
               fontSize: `${Math.max(12, inlineLabelEdit.fontSize)}px`,
               fontFamily: `"${inlineLabelEdit.fontFamily}", Inter, sans-serif`,
               textAlign: inlineLabelEdit.align,
-              minWidth: '164px',
+              color: inlineLabelEdit.color,
+              width: `${Math.max(9, (inlineLabelEdit.value || 'Add text').length + 2)}ch`,
+              minWidth: '84px',
+              maxWidth: '320px',
             }}
-            className={`px-3 py-1.5 rounded-md border-2 border-[#2962FF] ring-2 ring-[#2962FF]/25 shadow-2xl focus:outline-none font-semibold ${
+            className={`px-1 py-0.5 bg-transparent border-0 shadow-none focus:outline-none font-medium ${
               effectiveChartTheme === 'dark'
-                ? 'bg-[#1E222D] text-white placeholder:text-[#787B86]'
-                : 'bg-white text-[#131722] placeholder:text-[#64748B]'
+                ? 'caret-white placeholder:text-[#787B86]'
+                : 'caret-[#131722] placeholder:text-[#9598A1]'
             }`}
           />
-          <div className="mt-1 text-center text-[10px] font-medium text-[#9CA3AF] bg-[#131722]/90 px-2 py-0.5 rounded shadow">
-            Enter to save · Esc to cancel
-          </div>
         </div>
       )}
 
-      {/* Inline Text / Note / Callout Draft */}
+      {/* Inline Text / Note / Callout Draft (clean borderless "Add text") */}
       {textDraft && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const def = getDrawingToolDef(textDraft.tool);
-            const tplCfg = getDefaultConfigForTool(textDraft.tool, templates, effectiveChartTheme);
-            const pts =
-              pendingPoints.length >= 2
-                ? pendingPoints
-                : [{ index: textDraft.index, price: textDraft.price }];
-            onAddDrawing({
-              symbol: instrument.symbol,
-              tool: textDraft.tool,
-              category: def?.category ?? 'annotations',
-              points: pts,
-              text: textDraft.value.trim() || def?.name || 'Annotation',
-              color: tplCfg.color ?? def?.defaultColor ?? '#2962FF',
-              textColor: tplCfg.textColor,
-              fontFamily: tplCfg.fontFamily,
-              fontSize: tplCfg.fontSize,
-              textAlign: tplCfg.textAlign,
-              backgroundColor: tplCfg.backgroundColor,
-              borderColor: tplCfg.borderColor,
-              lineWidth: tplCfg.lineWidth ?? 1.5,
-              lineStyle: tplCfg.lineStyle ?? 'solid',
-              opacity: tplCfg.opacity ?? 1,
-              visible: true,
-              visibleIntervals: tplCfg.visibleIntervals,
-              locked: false,
-            });
-            setTextDraft(null);
-            setPendingPoints([]);
+        <div
+          style={{
+            left: Math.max(48, Math.min(size.width - 140, textDraft.x)),
+            top: Math.max(24, Math.min(size.height - 44, textDraft.y)),
           }}
-          style={{ left: Math.min(size.width - 210, textDraft.x), top: Math.min(size.height - 54, textDraft.y) }}
-          className="absolute z-30 flex items-center gap-1 bg-[var(--bg-surface)] border border-[#2962FF] rounded p-1 shadow-xl"
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute z-30 -translate-y-1/2"
         >
           <input
+            type="text"
             autoFocus
             value={textDraft.value}
             onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
-            placeholder="Enter label..."
-            className="w-40 px-1.5 py-0.5 text-xs bg-transparent text-[var(--text-primary)] focus:outline-none"
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const trimmed = textDraft.value.trim();
+                if (trimmed) {
+                  const def = getDrawingToolDef(textDraft.tool);
+                  const tplCfg = getDefaultConfigForTool(textDraft.tool, templates, effectiveChartTheme);
+                  const pts =
+                    pendingPoints.length >= 2
+                      ? pendingPoints
+                      : [{ index: textDraft.index, price: textDraft.price }];
+                  onAddDrawing({
+                    symbol: instrument.symbol,
+                    tool: textDraft.tool,
+                    category: def?.category ?? 'annotations',
+                    points: pts,
+                    text: trimmed,
+                    color: tplCfg.color ?? def?.defaultColor ?? '#2962FF',
+                    textColor: tplCfg.textColor,
+                    fontFamily: tplCfg.fontFamily,
+                    fontSize: tplCfg.fontSize,
+                    textAlign: tplCfg.textAlign,
+                    backgroundColor: tplCfg.backgroundColor,
+                    borderColor: tplCfg.borderColor,
+                    lineWidth: tplCfg.lineWidth ?? 1.5,
+                    lineStyle: tplCfg.lineStyle ?? 'solid',
+                    opacity: tplCfg.opacity ?? 1,
+                    visible: true,
+                    visibleIntervals: tplCfg.visibleIntervals,
+                    locked: false,
+                  });
+                }
+                setTextDraft(null);
+                setPendingPoints([]);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setTextDraft(null);
+                setPendingPoints([]);
+              }
+            }}
+            onBlur={() => {
+              const trimmed = textDraft.value.trim();
+              if (trimmed) {
+                const def = getDrawingToolDef(textDraft.tool);
+                const tplCfg = getDefaultConfigForTool(textDraft.tool, templates, effectiveChartTheme);
+                const pts =
+                  pendingPoints.length >= 2
+                    ? pendingPoints
+                    : [{ index: textDraft.index, price: textDraft.price }];
+                onAddDrawing({
+                  symbol: instrument.symbol,
+                  tool: textDraft.tool,
+                  category: def?.category ?? 'annotations',
+                  points: pts,
+                  text: trimmed,
+                  color: tplCfg.color ?? def?.defaultColor ?? '#2962FF',
+                  textColor: tplCfg.textColor,
+                  fontFamily: tplCfg.fontFamily,
+                  fontSize: tplCfg.fontSize,
+                  textAlign: tplCfg.textAlign,
+                  backgroundColor: tplCfg.backgroundColor,
+                  borderColor: tplCfg.borderColor,
+                  lineWidth: tplCfg.lineWidth ?? 1.5,
+                  lineStyle: tplCfg.lineStyle ?? 'solid',
+                  opacity: tplCfg.opacity ?? 1,
+                  visible: true,
+                  visibleIntervals: tplCfg.visibleIntervals,
+                  locked: false,
+                });
+              }
+              setTextDraft(null);
+              setPendingPoints([]);
+            }}
+            placeholder="Add text"
+            aria-label="Add text"
+            style={{
+              width: `${Math.max(9, (textDraft.value || 'Add text').length + 2)}ch`,
+              minWidth: '84px',
+              maxWidth: '320px',
+            }}
+            className={`px-1 py-0.5 text-[13px] font-medium bg-transparent border-0 shadow-none focus:outline-none ${
+              effectiveChartTheme === 'dark'
+                ? 'text-white caret-white placeholder:text-[#787B86]'
+                : 'text-[#131722] caret-[#131722] placeholder:text-[#9598A1]'
+            }`}
           />
-          <button
-            type="submit"
-            className="px-2 py-0.5 text-[11px] font-medium bg-[#2962FF] text-white rounded cursor-pointer"
-          >
-            Place
-          </button>
-        </form>
+        </div>
       )}
 
       {/* Active & Triggered Alert Inline Labels + Drag Handle + Cancel Button */}

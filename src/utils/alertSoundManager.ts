@@ -58,6 +58,7 @@ function resolveAudioContextCtor(): (new () => AudioContextLike) | null {
 export class WebAudioAlertSoundEngine implements AlertSoundEngineLike {
   private ctx: AudioContextLike | null = null;
   private state: AudioUnlockState;
+  private hasEverUnlocked = false;
   private readonly listeners = new Set<(state: AudioUnlockState) => void>();
   private gestureListenersBound = false;
 
@@ -117,6 +118,7 @@ export class WebAudioAlertSoundEngine implements AlertSoundEngineLike {
         await ctx.resume();
       }
       if (ctx.state === 'running') {
+        this.hasEverUnlocked = true;
         this.updateState('unlocked');
         return true;
       }
@@ -137,27 +139,41 @@ export class WebAudioAlertSoundEngine implements AlertSoundEngineLike {
       const ctx = this.ensureContext();
       if (!ctx) return false;
       if (ctx.state !== 'running') {
-        // Attempt silent resume; if browser blocks autoplay, remain locked and return false
+        // Attempt silent resume; if previously unlocked (e.g., idle tab auto-suspended AudioContext),
+        // play the chime as soon as resume resolves so no triggered alert goes silent.
+        const shouldReplayAfterResume = this.hasEverUnlocked;
         void ctx.resume().then(() => {
           if (ctx.state === 'running') {
+            this.hasEverUnlocked = true;
             this.updateState('unlocked');
+            if (shouldReplayAfterResume) {
+              this.playTwoNoteChime(ctx, clampedVol);
+            }
           }
         }).catch(() => {});
-        this.updateState('locked');
-        return false;
+        if (!shouldReplayAfterResume) {
+          this.updateState('locked');
+          return false;
+        }
+        return true;
       }
 
+      this.hasEverUnlocked = true;
       this.updateState('unlocked');
-      const now = ctx.currentTime;
-      const gainLevel = (clampedVol / 100) * 0.28;
-
-      // Pleasant two-note rising trading chime (A5 -> E6)
-      this.scheduleTone(ctx, 880, now, 0.14, gainLevel);
-      this.scheduleTone(ctx, 1318.5, now + 0.11, 0.22, gainLevel * 0.9);
+      this.playTwoNoteChime(ctx, clampedVol);
       return true;
     } catch {
       return false;
     }
+  }
+
+  private playTwoNoteChime(ctx: AudioContextLike, clampedVol: number): void {
+    const now = ctx.currentTime;
+    const gainLevel = (clampedVol / 100) * 0.45;
+
+    // Clear, unmistakable two-note rising trading chime (A5 -> E6)
+    this.scheduleTone(ctx, 880, now, 0.18, gainLevel);
+    this.scheduleTone(ctx, 1318.5, now + 0.14, 0.32, gainLevel * 0.95);
   }
 
   private scheduleTone(
@@ -169,7 +185,7 @@ export class WebAudioAlertSoundEngine implements AlertSoundEngineLike {
   ): void {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(freqHz, startSec);
 
     gain.gain.setValueAtTime(0.0001, startSec);
@@ -362,12 +378,65 @@ export class AlertNotificationCoordinator {
     return this.seenTriggerIds.has(triggerId);
   }
 
+  /**
+   * Marks an already-triggered alert as seen (e.g. during initial page bootstrap)
+   * so historical triggered alerts never replay chimes on page reload.
+   */
+  seedSeenTrigger(triggerId: string): void {
+    const key = triggerId.trim();
+    if (!key) return;
+    if (this.seenTriggerIds.size >= MAX_SEEN_TRIGGERS) {
+      const oldest = this.seenTriggerIds.values().next().value;
+      if (oldest !== undefined) this.seenTriggerIds.delete(oldest);
+    }
+    this.seenTriggerIds.add(key);
+  }
+
   reset(): void {
     this.seenTriggerIds.clear();
     this.activeBurstItems = [];
     this.activeBurstStartedAtMs = 0;
     this.soundPlayedInBurst = false;
   }
+}
+
+export interface TriggeredAlertCandidate {
+  id: string;
+  symbol: string;
+  condition: string;
+  targetPrice: number;
+  status: string;
+  triggeredAt?: string;
+  version?: number;
+}
+
+/**
+ * Deterministic trigger ID shared between WebSocket events (`alert:<id>:v<version>`)
+ * and REST alert polling so a triggered alert plays sound exactly once across both transports.
+ */
+export function buildAlertTriggerId(alert: Pick<TriggeredAlertCandidate, 'id' | 'version' | 'triggeredAt'>): string {
+  if (typeof alert.version === 'number' && Number.isFinite(alert.version) && alert.version > 0) {
+    return `alert:${alert.id}:v${alert.version}`;
+  }
+  return `alert:${alert.id}:${alert.triggeredAt || 'triggered'}`;
+}
+
+/**
+ * Extracts newly Triggered alerts from a REST poll that have not yet been observed by the coordinator.
+ */
+export function detectNewlyTriggeredAlerts<T extends TriggeredAlertCandidate>(
+  alerts: T[],
+  hasSeen: (triggerId: string) => boolean
+): Array<{ alert: T; triggerId: string }> {
+  const newlyTriggered: Array<{ alert: T; triggerId: string }> = [];
+  for (const alert of alerts) {
+    if (alert.status !== 'Triggered') continue;
+    const triggerId = buildAlertTriggerId(alert);
+    if (!hasSeen(triggerId)) {
+      newlyTriggered.push({ alert, triggerId });
+    }
+  }
+  return newlyTriggered;
 }
 
 export const alertSoundEngine = new WebAudioAlertSoundEngine();

@@ -1279,9 +1279,12 @@ export const kestrelApi = {
   },
 
   // --- Alerts & Notifications ---
-  listAlerts(status?: string): Promise<PriceAlert[]> {
-    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-    return apiRequest<PriceAlert[]>(`/alerts${qs}`);
+  listAlerts(status?: string, options?: { evaluate?: boolean }): Promise<PriceAlert[]> {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    if (options?.evaluate) params.set('evaluate', '1');
+    const qs = params.toString();
+    return apiRequest<PriceAlert[]>(`/alerts${qs ? `?${qs}` : ''}`);
   },
 
   createAlert(payload: {
