@@ -809,6 +809,11 @@ export function RightWorkspaceDock({
                         <p className="text-[11px] text-[var(--text-primary)] leading-snug">
                           {n.message}
                         </p>
+                        {n.failureReason && (
+                          <p className="text-[10.5px] font-mono text-[#F23645] leading-snug break-words">
+                            {n.failureReason}
+                          </p>
+                        )}
                       </button>
                     );
                   })

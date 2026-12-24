@@ -4,7 +4,15 @@ dotenv.config();
 
 function envStr(key: string, fallback = ''): string {
   const v = process.env[key];
-  return v !== undefined ? v.trim() : fallback;
+  if (v === undefined) return fallback;
+  const trimmed = v.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 function envInt(key: string, fallback: number): number {
@@ -98,20 +106,37 @@ export const config = {
     alertMaxEmailsPerHour: envInt('ALERT_MAX_EMAILS_PER_HOUR', 20),
   },
 
-  smtp: {
-    enabled: envStr('MAIL_ENABLED', 'true').toLowerCase() !== 'false',
-    host: envStr('SMTP_HOST', '') || envStr('MAIL_HOST', ''),
-    port: envInt('SMTP_PORT', envInt('MAIL_PORT', 587)),
-    secure: envBool('SMTP_SECURE', envBool('MAIL_SMTP_SSL_ENABLE', false)),
-    user: envStr('SMTP_USER', '') || envStr('MAIL_USERNAME', ''),
-    pass: envStr('SMTP_PASS', '') || envStr('MAIL_PASSWORD', ''),
-    from:
+  smtp: (() => {
+    const host = envStr('SMTP_HOST', '') || envStr('MAIL_HOST', '');
+    const port = envInt('SMTP_PORT', envInt('MAIL_PORT', 587));
+    const explicitSecure = process.env.SMTP_SECURE ?? process.env.MAIL_SMTP_SSL_ENABLE;
+    const secure =
+      port === 465
+        ? true
+        : port === 587
+        ? false
+        : explicitSecure !== undefined
+        ? explicitSecure.trim().toLowerCase() === 'true'
+        : false;
+    const user = envStr('SMTP_USER', '') || envStr('MAIL_USERNAME', '');
+    const rawPass = envStr('SMTP_PASS', '') || envStr('MAIL_PASSWORD', '');
+    // Gmail App Passwords are often pasted with spaces ("abcd efgh ijkl mnop")
+    const pass = /gmail\.com/i.test(host) ? rawPass.replace(/\s+/g, '') : rawPass;
+    const from =
       envStr('SMTP_FROM', '') ||
       envStr('MAIL_FROM', '') ||
-      envStr('SMTP_USER', '') ||
-      envStr('MAIL_USERNAME', '') ||
-      'Kestrel Alerts <no-reply@kestrel.local>',
-  },
+      user ||
+      'Kestrel Alerts <no-reply@kestrel.local>';
+    return {
+      enabled: envStr('MAIL_ENABLED', 'true').toLowerCase() !== 'false',
+      host,
+      port,
+      secure,
+      user,
+      pass,
+      from,
+    };
+  })(),
 
   cronSecret: envStr('CRON_SECRET', ''),
 

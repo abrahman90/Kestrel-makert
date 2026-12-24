@@ -10,6 +10,10 @@ function getTransporter(): Transporter | null {
       host: config.smtp.host,
       port: config.smtp.port,
       secure: config.smtp.secure,
+      requireTLS: config.smtp.port === 587,
+      connectionTimeout: 8_000,
+      greetingTimeout: 8_000,
+      socketTimeout: 10_000,
       auth: config.smtp.user
         ? { user: config.smtp.user, pass: config.smtp.pass }
         : undefined,
@@ -53,6 +57,12 @@ export async function sendEmailWithRetry(params: {
   if (isInvalidEmailFormat(params.to)) {
     return { status: 'FAILED', failureReason: 'Invalid recipient email address' };
   }
+  if (/\.local$/i.test(params.to.trim())) {
+    return {
+      status: 'FAILED',
+      failureReason: `Recipient "${params.to}" uses a non-deliverable .local address. Sign in with a real email account.`,
+    };
+  }
 
   const transporter = getTransporter();
   if (!transporter) {
@@ -81,8 +91,8 @@ export async function sendEmailWithRetry(params: {
         maxAttempts,
         error: msg,
       });
-      // Do not retry permanent 5xx recipient rejections
-      if (/550|551|553|invalid|rejected/i.test(msg)) {
+      // Do not retry permanent 5xx recipient rejections or SMTP authentication errors
+      if (/535|534|550|551|553|EAUTH|invalid login|username and password not accepted|rejected/i.test(msg)) {
         return { status: 'FAILED', failureReason: msg };
       }
       if (attempt < maxAttempts) {
