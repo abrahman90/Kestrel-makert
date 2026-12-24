@@ -1571,9 +1571,41 @@ export function ChartWorkspace({
           sidebarSpreadRef.current.textContent = inst.spread;
         }
       }
+
+      // Sync browser tab title like TradingView (e.g. "XAUUSD 3,657.35 ▲ +0.89%")
+      if (typeof document !== 'undefined') {
+        const compactSym = inst.symbol.replace('/', '');
+        const tabPrice =
+          effectivePrice >= 1000
+            ? effectivePrice.toLocaleString('en-US', {
+                minimumFractionDigits: dec,
+                maximumFractionDigits: dec,
+              })
+            : effectivePrice.toFixed(dec);
+        const pct =
+          inst.prevClose > 0
+            ? ((effectivePrice - inst.prevClose) / inst.prevClose) * 100
+            : inst.changePercent;
+        const safePct = Number.isFinite(pct) ? pct : 0;
+        const arrow = safePct >= 0 ? '▲' : '▼';
+        const sign = safePct >= 0 ? '+' : '';
+        const nextTitle = `${compactSym} ${tabPrice} ${arrow} ${sign}${safePct.toFixed(2)}%`;
+        if (document.title !== nextTitle) {
+          document.title = nextTitle;
+        }
+      }
     },
     []
   );
+
+  // Restore default tab title when leaving the Chart workspace
+  useEffect(() => {
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.title = 'Kestrel Markets';
+      }
+    };
+  }, []);
 
   // Sync sidebar DOM spans immediately on symbol/instrument changes and on every liveSeriesStore frame
   useLayoutEffect(() => {
