@@ -45,9 +45,11 @@ function computePerformanceHorizons(
   const candleSpanPct = firstClose > 0 ? ((spot - firstClose) / firstClose) * 100 : chg1d;
 
   // Position inside 52W range gives a realistic anchor for longer horizons
-  const range52 = Math.max(1e-6, instrument.high52w - instrument.low52w);
-  const pos52 = Math.max(0, Math.min(1, (spot - instrument.low52w) / range52));
-  const mid52 = (instrument.high52w + instrument.low52w) / 2 || spot;
+  const high52 = typeof instrument.high52w === 'number' && Number.isFinite(instrument.high52w) ? instrument.high52w : spot;
+  const low52 = typeof instrument.low52w === 'number' && Number.isFinite(instrument.low52w) ? instrument.low52w : spot;
+  const range52 = Math.max(1e-6, high52 - low52);
+  const pos52 = Math.max(0, Math.min(1, (spot - low52) / range52));
+  const mid52 = (high52 + low52) / 2 || spot;
   const annualAnchor = ((spot - mid52) / mid52) * 100 * 1.4;
   const jitter = (offset: number) => (((seed >> offset) % 19) - 9) * 0.14;
 

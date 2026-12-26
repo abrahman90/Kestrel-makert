@@ -53,6 +53,9 @@ export function screenToMobileTab(screen: NavSection, mobileMenuOpen: boolean): 
 }
 
 function renderMobilePrice(inst: Instrument) {
+  if (typeof inst.price !== 'number' || !Number.isFinite(inst.price)) {
+    return <span className="text-[12px] font-sans text-[#8A94A6]">No data</span>;
+  }
   const formatted = formatPrice(inst.price, inst.decimals);
   // Render fractional 5th/3rd decimal pipet as superscript on Forex pairs (TradingView mobile style)
   if (inst.category === 'Forex' && (inst.decimals === 5 || inst.decimals === 3) && formatted.length > 2) {
@@ -156,7 +159,12 @@ export function MobileWatchlistView({
       <div className="flex-1 overflow-y-auto divide-y divide-[#151821]">
         {sectionOpen &&
           displayInstruments.map((inst) => {
-            const isPos = inst.changePercent >= 0;
+            const hasQuote =
+              typeof inst.change === 'number' &&
+              Number.isFinite(inst.change) &&
+              typeof inst.changePercent === 'number' &&
+              Number.isFinite(inst.changePercent);
+            const isPos = hasQuote && inst.changePercent >= 0;
             const isSelected = inst.symbol === selectedSymbol;
             const compactSym = inst.symbol.replace('/', '');
             return (
@@ -186,15 +194,21 @@ export function MobileWatchlistView({
                   </div>
                   <div
                     className={`text-[12.5px] font-medium mt-0.5 ${
-                      isPos ? 'text-[#089981]' : 'text-[#F23645]'
+                      !hasQuote ? 'text-[#8A94A6]' : isPos ? 'text-[#089981]' : 'text-[#F23645]'
                     }`}
                   >
-                    {inst.change >= 0 ? '+' : ''}
-                    {inst.change.toFixed(inst.decimals)}{' '}
-                    <span className="ml-1">
-                      {isPos ? '+' : ''}
-                      {inst.changePercent.toFixed(2)}%
-                    </span>
+                    {hasQuote ? (
+                      <>
+                        {inst.change >= 0 ? '+' : ''}
+                        {inst.change.toFixed(inst.decimals)}{' '}
+                        <span className="ml-1">
+                          {isPos ? '+' : ''}
+                          {inst.changePercent.toFixed(2)}%
+                        </span>
+                      </>
+                    ) : (
+                      '—'
+                    )}
                   </div>
                 </div>
               </button>

@@ -6927,8 +6927,12 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 )}
                 {compareInstrument && (
                   <span className={isLightChart ? 'text-[#D97706]' : 'text-[#F0B90B]'}>
-                    vs {compareInstrument.symbol} ({compareInstrument.changePercent >= 0 ? '+' : ''}
-                    {compareInstrument.changePercent.toFixed(2)}%)
+                    vs {compareInstrument.symbol} (
+                    {typeof compareInstrument.changePercent === 'number' &&
+                    Number.isFinite(compareInstrument.changePercent)
+                      ? `${compareInstrument.changePercent >= 0 ? '+' : ''}${compareInstrument.changePercent.toFixed(2)}%`
+                      : '—'}
+                    )
                   </span>
                 )}
               </div>

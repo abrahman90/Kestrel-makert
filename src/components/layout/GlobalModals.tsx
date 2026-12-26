@@ -238,9 +238,12 @@ export function CreateAlertModal() {
         setCondition(
           alertModalPrefill.condition ?? getDefaultAlertCondition(rounded, inst.price)
         );
-      } else {
+      } else if (typeof inst.price === 'number' && Number.isFinite(inst.price) && inst.price > 0) {
         const suggested = roundPriceToDecimals(inst.price * 1.005, inst.decimals);
         setTargetPrice(suggested.toFixed(inst.decimals));
+        setCondition(alertModalPrefill?.condition ?? 'Crossing Up');
+      } else {
+        setTargetPrice('');
         setCondition(alertModalPrefill?.condition ?? 'Crossing Up');
       }
     }
