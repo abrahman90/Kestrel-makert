@@ -346,9 +346,10 @@ export function WatchlistPanel({
             )}
             <div className="flex items-center justify-end gap-1.5 text-[11.5px] font-sans tabular-nums">
               {prefs.columns.change && !prefs.columns.changePercent && (
-                <span className={up ? 'text-[#089981]' : 'text-[#F23645]'}>
-                  {item.change >= 0 ? '+' : ''}
-                  {formatPrice(item.change, item.decimals)}
+                <span className={!hasPrice ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}>
+                  {!hasPrice
+                    ? '—'
+                    : `${(item.change ?? 0) >= 0 ? '+' : ''}${formatPrice(item.change, item.decimals)}`}
                 </span>
               )}
               {prefs.columns.changePercent && (
