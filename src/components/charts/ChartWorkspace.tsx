@@ -3493,9 +3493,11 @@ export function ChartWorkspace({
       lastUpdatedAgeMs <= 15_000);
 
   const dataState: MarketDataState = instrument.dataStatus
-    ? !wsConnected &&
-      !hasFreshDirectLiveFeed &&
-      (instrument.dataStatus === 'LIVE' || instrument.dataStatus === 'DELAYED')
+    ? instrument.dataStatus === 'NO_DATA' || instrument.dataStatus === 'CLOSED'
+      ? instrument.dataStatus
+      : !wsConnected &&
+        !hasFreshDirectLiveFeed &&
+        (instrument.dataStatus === 'LIVE' || instrument.dataStatus === 'DELAYED')
       ? candlesStale
         ? 'STALE'
         : 'DELAYED'

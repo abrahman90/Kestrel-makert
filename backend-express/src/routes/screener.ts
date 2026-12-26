@@ -10,10 +10,10 @@ export interface ScreenerInstrumentLike {
   symbol: string;
   name: string;
   category: string;
-  price: number;
-  changePercent: number;
+  price: number | null;
+  changePercent: number | null;
   volume24h: number;
-  rsi14: number;
+  rsi14: number | null;
   maSignal?: string;
   signal?: string;
 }
@@ -65,12 +65,12 @@ export function filterAndSortScreener<T extends ScreenerInstrumentLike>(
 
   const filtered = instruments.filter((inst) => {
     if (category && inst.category.toLowerCase() !== category) return false;
-    if (minChangePct !== null && inst.changePercent < minChangePct) return false;
-    if (maxChangePct !== null && inst.changePercent > maxChangePct) return false;
-    if (minRsi !== null && inst.rsi14 < minRsi) return false;
-    if (maxRsi !== null && inst.rsi14 > maxRsi) return false;
-    if (minPrice !== null && inst.price < minPrice) return false;
-    if (maxPrice !== null && inst.price > maxPrice) return false;
+    if (minChangePct !== null && (inst.changePercent === null || inst.changePercent < minChangePct)) return false;
+    if (maxChangePct !== null && (inst.changePercent === null || inst.changePercent > maxChangePct)) return false;
+    if (minRsi !== null && (inst.rsi14 === null || inst.rsi14 < minRsi)) return false;
+    if (maxRsi !== null && (inst.rsi14 === null || inst.rsi14 > maxRsi)) return false;
+    if (minPrice !== null && (inst.price === null || inst.price < minPrice)) return false;
+    if (maxPrice !== null && (inst.price === null || inst.price > maxPrice)) return false;
     if (maFilter) {
       const sig = (inst.maSignal ?? inst.signal ?? '').toLowerCase();
       if (sig !== maFilter) return false;
@@ -81,6 +81,13 @@ export function filterAndSortScreener<T extends ScreenerInstrumentLike>(
   const sortBy = String(params.sortBy || 'volume24h');
   const dir = String(params.sortDir || 'desc').toLowerCase() === 'asc' ? 1 : -1;
 
+  const cmpNullableNum = (aVal: number | null, bVal: number | null) => {
+    if (aVal === null && bVal === null) return 0;
+    if (aVal === null) return 1;
+    if (bVal === null) return -1;
+    return (aVal - bVal) * dir;
+  };
+
   filtered.sort((a, b) => {
     switch (sortBy) {
       case 'symbol':
@@ -88,11 +95,11 @@ export function filterAndSortScreener<T extends ScreenerInstrumentLike>(
       case 'name':
         return a.name.localeCompare(b.name) * dir;
       case 'price':
-        return (a.price - b.price) * dir;
+        return cmpNullableNum(a.price, b.price);
       case 'changePercent':
-        return (a.changePercent - b.changePercent) * dir;
+        return cmpNullableNum(a.changePercent, b.changePercent);
       case 'rsi14':
-        return (a.rsi14 - b.rsi14) * dir;
+        return cmpNullableNum(a.rsi14, b.rsi14);
       case 'volume24h':
       default:
         return (a.volume24h - b.volume24h) * dir;

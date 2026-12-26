@@ -4,7 +4,51 @@ import { SlidingWindowLimiter } from '../../cache/memoryStore.js';
 import { eventBus, TickEventPayload } from '../eventBus.js';
 import { buildAlertEmailHtml, sendEmailWithRetry } from '../emailService.js';
 import { dispatchWebhookWithRetry } from '../webhookService.js';
-import { marketDataEngine } from './ohlcEngine.js';
+import { isSymbolHiddenInLiveMode, marketDataEngine } from './ohlcEngine.js';
+
+export interface AlertQuoteEligibilityInput {
+  symbol: string;
+  price: number | null | undefined;
+  provider: string | null | undefined;
+  quoteTimeSec: number | null | undefined;
+  mode?: string;
+  maxAgeSec?: number;
+  isClosed?: boolean;
+  nowSec?: number;
+}
+
+/**
+ * Pure guard shared across tick, user-poll, and cron alert paths.
+ * Guarantees alerts NEVER fire on missing, simulated, stale, closed, or unsupported prices.
+ */
+export function isQuoteEligibleForAlert(
+  input: AlertQuoteEligibilityInput
+): { eligible: boolean; reason?: string } {
+  const mode = (input.mode ?? config.marketData.mode).toLowerCase();
+  const maxAgeSec = input.maxAgeSec ?? config.marketData.alertMaxTickAgeSeconds;
+  const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
+
+  if (isSymbolHiddenInLiveMode(input.symbol, mode)) {
+    return { eligible: false, reason: 'NO_LIVE_SOURCE' };
+  }
+  if (typeof input.price !== 'number' || !Number.isFinite(input.price) || input.price <= 0) {
+    return { eligible: false, reason: 'NO_PRICE' };
+  }
+  if (input.isClosed) {
+    return { eligible: false, reason: 'MARKET_CLOSED' };
+  }
+  const prov = (input.provider || '').trim().toLowerCase();
+  if (mode !== 'simulated' && (!prov || prov === 'simulated' || prov === 'unavailable' || prov === 'none')) {
+    return { eligible: false, reason: 'SIMULATED_OR_UNREAL_PRICE' };
+  }
+  if (typeof input.quoteTimeSec !== 'number' || !Number.isFinite(input.quoteTimeSec) || input.quoteTimeSec <= 0) {
+    return { eligible: false, reason: 'MISSING_TIMESTAMP' };
+  }
+  if (nowSec - input.quoteTimeSec > maxAgeSec) {
+    return { eligible: false, reason: 'STALE_PRICE' };
+  }
+  return { eligible: true };
+}
 
 export function evaluateAlertCondition(
   condition: string,
@@ -131,14 +175,31 @@ class AlertEvaluationEngine {
       return summary;
     }
 
-    const symbols = [...new Set(res.rows.map((r) => r.symbol))];
+    const symbols = [...new Set(res.rows.map((r) => r.symbol))].filter(
+      (sym) => !isSymbolHiddenInLiveMode(sym)
+    );
     summary.symbolsChecked = symbols.length;
-    await marketDataEngine.refreshQuotesForSymbols(symbols, 0);
+    if (symbols.length > 0) {
+      await marketDataEngine.refreshQuotesForSymbols(symbols, 0);
+    }
 
+    const nowSec = Math.floor(Date.now() / 1000);
     for (const alert of res.rows) {
       summary.checkedAlerts += 1;
-      const livePrice = marketDataEngine.getLivePrice(alert.symbol);
-      if (livePrice === null || !Number.isFinite(livePrice) || livePrice <= 0) continue;
+      const freshQuote = marketDataEngine.getFreshRealQuote(
+        alert.symbol,
+        config.marketData.alertMaxTickAgeSeconds,
+        nowSec
+      );
+      const check = isQuoteEligibleForAlert({
+        symbol: alert.symbol,
+        price: freshQuote?.price ?? null,
+        provider: freshQuote?.dataSource ?? null,
+        quoteTimeSec: freshQuote?.lastTickAtSec ?? null,
+        nowSec,
+      });
+      if (!check.eligible || !freshQuote) continue;
+      const livePrice = freshQuote.price;
 
       const prevPrice =
         alert.last_price !== null && alert.last_price !== undefined
@@ -199,13 +260,29 @@ class AlertEvaluationEngine {
     );
     if (res.rows.length === 0) return 0;
 
-    const symbols = [...new Set(res.rows.map((r) => r.symbol))];
+    const symbols = [...new Set(res.rows.map((r) => r.symbol))].filter(
+      (sym) => !isSymbolHiddenInLiveMode(sym)
+    );
+    if (symbols.length === 0) return 0;
     await marketDataEngine.refreshQuotesForSymbols(symbols, 1_000);
 
+    const nowSec = Math.floor(Date.now() / 1000);
     let triggeredCount = 0;
     for (const alert of res.rows) {
-      const livePrice = marketDataEngine.getLivePrice(alert.symbol);
-      if (livePrice === null || !Number.isFinite(livePrice) || livePrice <= 0) continue;
+      const freshQuote = marketDataEngine.getFreshRealQuote(
+        alert.symbol,
+        config.marketData.alertMaxTickAgeSeconds,
+        nowSec
+      );
+      const check = isQuoteEligibleForAlert({
+        symbol: alert.symbol,
+        price: freshQuote?.price ?? null,
+        provider: freshQuote?.dataSource ?? null,
+        quoteTimeSec: freshQuote?.lastTickAtSec ?? null,
+        nowSec,
+      });
+      if (!check.eligible || !freshQuote) continue;
+      const livePrice = freshQuote.price;
 
       const prevPrice =
         alert.last_price !== null && alert.last_price !== undefined
@@ -241,9 +318,15 @@ class AlertEvaluationEngine {
   }
 
   private async onTick(tick: TickEventPayload): Promise<void> {
-    // Freshness guard: never trigger alerts from stale/backlogged ticks
-    const ageSec = Math.floor(Date.now() / 1000) - tick.time;
-    if (ageSec > config.marketData.alertMaxTickAgeSeconds) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const check = isQuoteEligibleForAlert({
+      symbol: tick.symbol,
+      price: tick.price,
+      provider: tick.provider,
+      quoteTimeSec: tick.time,
+      nowSec,
+    });
+    if (!check.eligible) {
       return;
     }
 

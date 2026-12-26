@@ -234,7 +234,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [activeScreen, setActiveScreen] = useState<NavSection>('charts');
   const [globalCategory, setGlobalCategory] = useState<MarketCategory>('All');
   const [instruments, setInstruments] = useState<Instrument[]>([]);
-  const [selectedSymbol, setSelectedSymbol] = useState<string>('NVDA');
+  const [selectedSymbol, setSelectedSymbol] = useState<string>('EUR/USD');
   const [timeframe, setTimeframe] = useState<Timeframe>('1h');
   const [watchlists, setWatchlists] = useState<WatchlistGroup[]>([]);
   const [activeWatchlistId, setActiveWatchlistId] = useState<string>('');
@@ -760,7 +760,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         if (sym) pushUnique(sym);
       });
       // Prioritize key Overview & Watchlist pairs before remaining directory symbols
-      const overviewPriority = ['BTC/USD', 'ETH/USD', 'XAU/USD', 'EUR/USD', 'GBP/USD', 'GBP/JPY', 'SPX', 'NDX', 'DJI', 'NVDA'];
+      const overviewPriority = ['BTC/USD', 'ETH/USD', 'XAU/USD', 'EUR/USD', 'GBP/USD', 'GBP/JPY', 'SPX', 'NDX', 'DJI'];
       for (const sym of overviewPriority) {
         pushUnique(sym);
       }
@@ -1414,7 +1414,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
     const emitLiveTick = (inst: Instrument, nowSec: number) => {
       if (typeof inst.price !== 'number' || !Number.isFinite(inst.price) || inst.price <= 0) return;
-      if (inst.status === 'Closed') return;
+      if (inst.status === 'Closed' || inst.status === 'Unavailable') return;
+      if (inst.dataStatus === 'NO_DATA' || inst.dataStatus === 'STALE' || inst.dataStatus === 'CLOSED') return;
+      const tickSec = inst.lastUpdatedAt
+        ? Math.floor(Date.parse(inst.lastUpdatedAt) / 1000) || nowSec
+        : nowSec;
       const listeners = tickListenersRef.current.get(inst.symbol);
       if (listeners && listeners.size > 0) {
         const tickEvent: LiveTickEvent = {
@@ -1422,7 +1426,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           price: inst.category === 'Forex' && inst.bid > 0 ? inst.bid : inst.price,
           bid: inst.bid,
           ask: inst.ask,
-          time: nowSec,
+          time: tickSec,
           receivedTime: nowSec,
           provider: inst.providerName || inst.dataSource || 'live',
           // Must be TRADE so ChartLiveSeriesStore updates forming candle OHLC in real time
@@ -1584,13 +1588,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         .getQuotes([activeSym])
         .then((quotes) => {
           if (disposed || quotes.length === 0) return;
-          const nowMs = Date.now();
-          const nowSec = Math.floor(nowMs / 1000);
-          const fresh = {
-            ...quotes[0],
-            lastUpdatedAt: new Date(nowMs).toISOString(),
-            quoteAgeSeconds: 0,
-          };
+          const nowSec = Math.floor(Date.now() / 1000);
+          // Preserve real backend lastUpdatedAt, quoteAgeSeconds, and STALE/CLOSED/NO_DATA state
+          const fresh = quotes[0];
           emitLiveTick(fresh, nowSec);
           setInstruments((prev) => {
             if (prev.length === 0) return prev;
@@ -1764,12 +1764,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       .getQuotes([selectedSymbol])
       .then((quotes) => {
         if (cancelled || quotes.length === 0) return;
-        const nowMs = Date.now();
-        const fresh = {
-          ...quotes[0],
-          lastUpdatedAt: new Date(nowMs).toISOString(),
-          quoteAgeSeconds: 0,
-        };
+        // Preserve real backend lastUpdatedAt, quoteAgeSeconds, and STALE/CLOSED/NO_DATA state
+        const fresh = quotes[0];
         setInstruments((prev) => {
           const idx = prev.findIndex((i) => i.symbol === fresh.symbol);
           if (idx < 0) return prev;

@@ -196,8 +196,8 @@ describe('marketFreshness (B9 neutral closed/cached market label)', () => {
     assert.equal(openLive.tone, 'live');
     assert.equal(openLive.label, 'Open · LIVE');
 
-    // Open session with stale quote (>300s old) shows "Cached · last update ...", NOT "Market closed"
-    const openCached = resolveUnifiedMarketStatus({
+    // Open session with stale quote (>300s old) shows "Stale · last update ...", NOT "Market closed"
+    const openStale = resolveUnifiedMarketStatus({
       instrumentStatus: 'Open',
       category: 'Commodities',
       dataState: 'STALE',
@@ -207,16 +207,31 @@ describe('marketFreshness (B9 neutral closed/cached market label)', () => {
       timeZone: 'UTC',
       nowMs: nowSec * 1000,
     });
-    assert.equal(openCached.isClosed, false);
-    assert.equal(openCached.tone, 'neutral');
-    assert.ok(openCached.label.startsWith('Cached · last update '));
-    assert.equal(openCached.label.includes('Market closed'), false);
+    assert.equal(openStale.isClosed, false);
+    assert.equal(openStale.tone, 'neutral');
+    assert.ok(openStale.label.startsWith('Stale · last update '));
+    assert.equal(openStale.label.includes('Market closed'), false);
+
+    // NO_DATA produces clear "No data" status with no fabricated update time
+    const noData = resolveUnifiedMarketStatus({
+      instrumentStatus: 'Unavailable',
+      category: 'Stocks',
+      dataState: 'NO_DATA',
+      candlesStale: true,
+      liveTickTimeSec: null,
+      latestCandleTimeSec: null,
+      timeZone: 'UTC',
+      nowMs: nowSec * 1000,
+    });
+    assert.equal(noData.label, 'No data');
+    assert.equal(noData.tone, 'unavailable');
+    assert.equal(noData.lastUpdateFormatted, null);
 
     // Closed session produces ONE unified "Market closed · last update ..." label
     const closedMarket = resolveUnifiedMarketStatus({
       instrumentStatus: 'Closed',
       category: 'Commodities',
-      dataState: 'STALE',
+      dataState: 'CLOSED',
       candlesStale: true,
       liveTickTimeSec: nowSec - 7200,
       latestCandleTimeSec: hourlyCandleOpenSec,

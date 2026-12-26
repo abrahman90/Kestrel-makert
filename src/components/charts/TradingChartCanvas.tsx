@@ -103,7 +103,7 @@ import {
 } from '../../utils/chartZoom';
 import type { MatchedSymbolNewsItem } from '../../utils/newsSymbolMatcher';
 
-export type MarketDataState = 'LIVE' | 'POLLED' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'UNAVAILABLE';
+export type MarketDataState = 'LIVE' | 'POLLED' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'CLOSED' | 'NO_DATA' | 'UNAVAILABLE';
 
 export interface ChartVisualSettings {
   showGrid: boolean;

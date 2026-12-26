@@ -432,18 +432,19 @@ export interface Instrument {
   marketCap?: number; // USD billions if applicable
   marketCapLabel?: string;
   decimals: number;
-  status: 'Open' | 'Extended' | 'Closed' | '24/7';
+  status: 'Open' | 'Extended' | 'Closed' | '24/7' | 'Unavailable';
   rsi14: number;
   maSignal: 'Strong Buy' | 'Buy' | 'Neutral' | 'Sell' | 'Strong Sell';
   sectorOrBase: string;
   sparkline: number[];
-  dataState?: 'LIVE' | 'POLLED' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'UNAVAILABLE';
-  dataStatus?: 'LIVE' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'UNAVAILABLE';
+  dataState?: 'LIVE' | 'POLLED' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'CLOSED' | 'NO_DATA' | 'UNAVAILABLE';
+  dataStatus?: 'LIVE' | 'DELAYED' | 'SIMULATED' | 'STALE' | 'CLOSED' | 'NO_DATA' | 'UNAVAILABLE';
   providerName?: string;
   lastUpdatedAt?: string | null;
   delaySeconds?: number | null;
   dataSource?: string;
   quoteAgeSeconds?: number | null;
+  noData?: boolean;
 }
 
 export interface IndicatorConfig {
@@ -480,6 +481,9 @@ export interface PriceAlert {
   note?: string;
   repeatMode?: string;
   version?: number;
+  liveDataAvailable?: boolean;
+  feedStatus?: 'LIVE' | 'NO_LIVE_DATA';
+  dataWarning?: string;
 }
 
 export interface NewsArticle {

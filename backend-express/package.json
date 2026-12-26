@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/db/schema.sql','dist/db/schema.sql')\"",
     "start": "node dist/index.js",
     "migrate": "tsx src/db/migrate.ts",
+    "audit:candles": "tsx src/scripts/auditCandles.ts",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/__tests__/*.test.ts"
   },
