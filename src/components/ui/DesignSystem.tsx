@@ -156,11 +156,15 @@ export function PriceChangeText({
   decimals = 2,
   showPriceDelta = false,
 }: {
-  value: number;
-  percent: number;
+  value: number | null | undefined;
+  percent: number | null | undefined;
   decimals?: number;
   showPriceDelta?: boolean;
 }) {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) {
+    return <span className="font-mono tabular-nums font-medium text-[var(--text-muted)]">—</span>;
+  }
+  const safeVal = typeof value === 'number' && Number.isFinite(value) ? value : 0;
   const isUp = percent > 0;
   const isDown = percent < 0;
   const colorClass = isUp
@@ -172,7 +176,7 @@ export function PriceChangeText({
 
   return (
     <span className={`font-mono tabular-nums font-medium ${colorClass}`}>
-      {showPriceDelta ? `${sign}${value.toFixed(decimals)} (${sign}${percent.toFixed(2)}%)` : `${sign}${percent.toFixed(2)}%`}
+      {showPriceDelta ? `${sign}${safeVal.toFixed(decimals)} (${sign}${percent.toFixed(2)}%)` : `${sign}${percent.toFixed(2)}%`}
     </span>
   );
 }

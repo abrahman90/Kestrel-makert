@@ -63,6 +63,14 @@ export function AlertsScreen() {
     [alerts]
   );
 
+  const noLiveDataActiveAlerts = useMemo(
+    () =>
+      alerts.filter(
+        (a) => a.status === 'Active' && (a.feedStatus === 'NO_LIVE_DATA' || a.liveDataAvailable === false)
+      ),
+    [alerts]
+  );
+
   const filtered = useMemo(
     () => (tab === 'All' || tab === 'Deliveries' ? alerts : alerts.filter((a) => a.status === tab)),
     [alerts, tab]
@@ -95,6 +103,23 @@ export function AlertsScreen() {
           </Button>
         </div>
       </div>
+
+      {/* Notice when user has active alerts on symbols without a live data source */}
+      {noLiveDataActiveAlerts.length > 0 && (
+        <div className="rounded-md border border-[#F0B90B]/35 bg-[#F0B90B]/10 px-3.5 py-2.5 text-xs text-[var(--text-primary)] flex items-start justify-between gap-3">
+          <div>
+            <span className="font-semibold text-[#F0B90B]">
+              No live data for {noLiveDataActiveAlerts.length} active alert
+              {noLiveDataActiveAlerts.length === 1 ? '' : 's'}:
+            </span>{' '}
+            Your saved alerts on{' '}
+            <span className="font-mono font-semibold">
+              {Array.from(new Set(noLiveDataActiveAlerts.map((a) => a.symbol))).join(', ')}
+            </span>{' '}
+            are preserved, but will not trigger until a licensed live market data source is available.
+          </div>
+        </div>
+      )}
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -226,20 +251,41 @@ export function AlertsScreen() {
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {filtered.map((al) => {
                   const inst = instruments.find((i) => i.symbol === al.symbol);
-                  const curPrice = inst?.price ?? al.currentPriceAtCreate;
+                  const noLiveData =
+                    al.feedStatus === 'NO_LIVE_DATA' || al.liveDataAvailable === false;
+                  const hasLivePrice =
+                    !noLiveData &&
+                    inst &&
+                    typeof inst.price === 'number' &&
+                    Number.isFinite(inst.price) &&
+                    inst.dataStatus !== 'NO_DATA';
+                  const curPrice = hasLivePrice ? inst.price : null;
                   const decimals = inst?.decimals ?? 2;
-                  const distPct = ((al.targetPrice - curPrice) / (curPrice || 1)) * 100;
+                  const distPct =
+                    curPrice !== null && curPrice > 0
+                      ? ((al.targetPrice - curPrice) / curPrice) * 100
+                      : null;
 
                   return (
                     <tr key={al.id} className="hover:bg-[var(--bg-panel)]/60 transition-colors">
                       <td className="px-4 py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => openChart(al.symbol)}
-                          className="font-mono font-semibold text-[var(--text-primary)] hover:text-[#2962FF] cursor-pointer"
-                        >
-                          {al.symbol}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openChart(al.symbol)}
+                            className="font-mono font-semibold text-[var(--text-primary)] hover:text-[#2962FF] cursor-pointer"
+                          >
+                            {al.symbol}
+                          </button>
+                          {noLiveData && (
+                            <span
+                              title={al.dataWarning || 'No live data source available for this symbol'}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#F0B90B]/15 text-[#F0B90B] border border-[#F0B90B]/35"
+                            >
+                              No live data
+                            </span>
+                          )}
+                        </div>
                         {al.note && (
                           <div className="text-[11px] text-[var(--text-secondary)] truncate max-w-[180px]">
                             {al.note}
@@ -251,31 +297,47 @@ export function AlertsScreen() {
                         {formatPrice(al.targetPrice, decimals)}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[var(--text-secondary)]">
-                        {formatPrice(curPrice, decimals)}
+                        {noLiveData ? (
+                          <span className="text-[11px] text-[#F0B90B]">No live data</span>
+                        ) : curPrice === null ? (
+                          <span className="text-[11px] text-[var(--text-muted)]">No data</span>
+                        ) : (
+                          formatPrice(curPrice, decimals)
+                        )}
                       </td>
                       <td
                         className={`px-3 py-2.5 text-right font-mono tabular-nums ${
-                          distPct >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
+                          distPct === null
+                            ? 'text-[var(--text-muted)]'
+                            : distPct >= 0
+                              ? 'text-[#089981]'
+                              : 'text-[#F23645]'
                         }`}
                       >
-                        {distPct >= 0 ? '+' : ''}
-                        {distPct.toFixed(2)}%
+                        {distPct === null ? '—' : `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%`}
                       </td>
                       <td className="px-3 py-2.5 text-[var(--text-secondary)]">
                         {al.notificationMethod.join(', ')}
                       </td>
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            al.status === 'Active'
-                              ? 'text-[#2962FF]'
-                              : al.status === 'Triggered'
-                              ? 'text-[#089981]'
-                              : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          {al.status}
-                        </span>
+                        <div className="flex flex-col gap-0.5">
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              noLiveData && al.status === 'Active'
+                                ? 'text-[#F0B90B]'
+                                : al.status === 'Active'
+                                  ? 'text-[#2962FF]'
+                                  : al.status === 'Triggered'
+                                    ? 'text-[#089981]'
+                                    : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {noLiveData && al.status === 'Active' ? 'No live data' : al.status}
+                          </span>
+                          {noLiveData && al.status === 'Active' && (
+                            <span className="text-[10px] text-[var(--text-muted)]">Paused (saved)</span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
                         <div>

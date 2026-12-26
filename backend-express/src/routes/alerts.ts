@@ -5,7 +5,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { asyncHandler, HttpError } from '../middleware/errorHandler.js';
 import { alertEngine } from '../services/marketData/alertEngine.js';
-import { marketDataEngine } from '../services/marketData/ohlcEngine.js';
+import { isSymbolHiddenInLiveMode, marketDataEngine } from '../services/marketData/ohlcEngine.js';
 import { buildAlertEmailHtml, isSmtpConfigured, sendEmailWithRetry } from '../services/emailService.js';
 
 export const alertsRouter = Router();
@@ -27,6 +27,7 @@ interface AlertRow {
 }
 
 function formatAlert(r: AlertRow) {
+  const noLiveData = isSymbolHiddenInLiveMode(r.symbol);
   return {
     id: r.id,
     symbol: r.symbol,
@@ -39,6 +40,9 @@ function formatAlert(r: AlertRow) {
     triggeredAt: r.triggered_at ? new Date(r.triggered_at).toISOString() : undefined,
     createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     version: r.version,
+    liveDataAvailable: !noLiveData,
+    feedStatus: noLiveData ? 'NO_LIVE_DATA' : 'LIVE',
+    dataWarning: noLiveData ? 'No live data source available for this symbol' : undefined,
   };
 }
 
@@ -74,6 +78,13 @@ alertsRouter.post(
     const targetPrice = Number(req.body?.targetPrice);
     if (!symbol || !Number.isFinite(targetPrice) || targetPrice <= 0) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'Valid symbol and targetPrice are required');
+    }
+    if (isSymbolHiddenInLiveMode(symbol)) {
+      throw new HttpError(
+        422,
+        'NO_LIVE_DATA',
+        `No live data source is currently available for ${symbol}.`
+      );
     }
     const methods = Array.isArray(req.body?.notificationMethod)
       ? req.body.notificationMethod

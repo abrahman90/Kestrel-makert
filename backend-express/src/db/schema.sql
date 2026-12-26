@@ -87,8 +87,10 @@ CREATE TABLE IF NOT EXISTS candles (
   close             DOUBLE PRECISION NOT NULL,
   volume            DOUBLE PRECISION NOT NULL DEFAULT 0,
   data_source       VARCHAR(32)  NOT NULL DEFAULT 'live',
+  is_complete       BOOLEAN      NOT NULL DEFAULT TRUE,
   PRIMARY KEY (symbol_id, timeframe, open_time)
 );
+ALTER TABLE candles ADD COLUMN IF NOT EXISTS is_complete BOOLEAN NOT NULL DEFAULT TRUE;
 CREATE INDEX IF NOT EXISTS idx_candles_sym_tf_time_desc
   ON candles (symbol_id, timeframe, open_time DESC);
 

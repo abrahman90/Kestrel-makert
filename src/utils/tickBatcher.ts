@@ -100,7 +100,10 @@ export function applyTickBatchToInstruments(
 
     const factor = Math.pow(10, inst.decimals);
     const nextPrice = tick.price;
-    const effectivePrevClose = inst.prevClose > 0 ? inst.prevClose : nextPrice;
+    const effectivePrevClose =
+      typeof inst.prevClose === 'number' && Number.isFinite(inst.prevClose) && inst.prevClose > 0
+        ? inst.prevClose
+        : nextPrice;
     const nextChange = Math.round((nextPrice - effectivePrevClose) * factor) / factor;
     const nextChangePct =
       effectivePrevClose > 0
@@ -114,7 +117,7 @@ export function applyTickBatchToInstruments(
     const nextDataSource = providerStr || inst.dataSource;
     const nextDataStatus: Instrument['dataStatus'] = isSim
       ? 'SIMULATED'
-      : ageSeconds > 300
+      : ageSeconds > 60
       ? 'STALE'
       : !isRealtimeFeed && ageSeconds > 75
       ? 'DELAYED'
@@ -123,24 +126,29 @@ export function applyTickBatchToInstruments(
       inst.sparkline && inst.sparkline.length > 0
         ? [...inst.sparkline.slice(0, -1), nextPrice]
         : [effectivePrevClose, nextPrice];
+    const prevHigh = typeof inst.high24h === 'number' && Number.isFinite(inst.high24h) ? inst.high24h : nextPrice;
+    const prevLow = typeof inst.low24h === 'number' && Number.isFinite(inst.low24h) && inst.low24h > 0 ? inst.low24h : nextPrice;
 
     return {
       ...inst,
       price: nextPrice,
       prevClose: effectivePrevClose,
-      bid: typeof tick.bid === 'number' ? tick.bid : inst.bid,
-      ask: typeof tick.ask === 'number' ? tick.ask : inst.ask,
+      bid: typeof tick.bid === 'number' ? tick.bid : nextPrice,
+      ask: typeof tick.ask === 'number' ? tick.ask : nextPrice,
       change: nextChange,
       changePercent: nextChangePct,
-      high24h: Math.max(inst.high24h, nextPrice),
-      low24h: inst.low24h > 0 ? Math.min(inst.low24h, nextPrice) : nextPrice,
+      high24h: Math.max(prevHigh, nextPrice),
+      low24h: Math.min(prevLow, nextPrice),
       sparkline: nextSparkline,
+      status: inst.status === 'Unavailable' ? (inst.category === 'Crypto' ? '24/7' : 'Open') : inst.status,
       dataSource: nextDataSource,
       dataStatus: nextDataStatus,
+      dataState: nextDataStatus,
       providerName: providerStr || inst.providerName,
       lastUpdatedAt: new Date(tick.time * 1000).toISOString(),
       quoteAgeSeconds: ageSeconds,
       delaySeconds: ageSeconds,
+      noData: false,
     };
   });
 

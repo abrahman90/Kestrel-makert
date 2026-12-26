@@ -8,10 +8,9 @@ import { SCHEMA_SQL } from './schemaSql.js';
 export async function runMigrations(): Promise<void> {
   await pool.query(SCHEMA_SQL);
 
-  // Clean up any previously polluted simulated bars when running in live mode
-  if (config.marketData.mode !== 'simulated') {
-    await query(`DELETE FROM candles WHERE data_source = 'simulated'`).catch(() => {});
-  }
+  // NOTE (Phase 1): Automatic deletion of simulated candles is intentionally disabled
+  // until the read-only candle audit (src/scripts/auditCandles.ts) is reviewed and a
+  // repair plan is explicitly approved.
 
   // Strip closed-market weekend bars (Fri 17:00 NY -> Sun 17:00 NY) for non-Crypto assets
   // so Forex/Metals/Indices charts match TradingView without flat 48-hour weekend plateaus
@@ -80,7 +79,6 @@ export async function ensureDefaultWatchlist(userId: string): Promise<void> {
     'XAU/USD',
     'BTC/USD',
     'ETH/USD',
-    'NVDA',
     'SPX',
   ];
   for (let i = 0; i < defaults.length; i++) {

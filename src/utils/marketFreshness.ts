@@ -130,7 +130,7 @@ export function resolveUnifiedMarketStatus(input: {
       ? Math.max(0, input.quoteAgeSeconds)
       : null;
 
-  const isClosed = input.instrumentStatus === 'Closed';
+  const isClosed = input.instrumentStatus === 'Closed' || input.dataState === 'CLOSED';
   const isExtended = input.instrumentStatus === 'Extended';
   const is247 = input.instrumentStatus === '24/7' || input.category === 'Crypto';
   const hasFreshLiveQuote = liveQuoteAgeSec !== null && liveQuoteAgeSec <= 300;
@@ -146,6 +146,17 @@ export function resolveUnifiedMarketStatus(input: {
       isStaleOrCached: true,
       lastUpdateFormatted,
       tooltip: 'Exchange session is currently closed; showing last session bars.',
+    };
+  }
+
+  if (input.dataState === 'NO_DATA') {
+    return {
+      label: 'No data',
+      tone: 'unavailable',
+      isClosed: false,
+      isStaleOrCached: true,
+      lastUpdateFormatted: null,
+      tooltip: 'No live market data is currently available for this instrument.',
     };
   }
 
@@ -171,10 +182,24 @@ export function resolveUnifiedMarketStatus(input: {
     };
   }
 
+  // Explicitly mark stopped live feeds as STALE with their last real update timestamp
+  if (input.dataState === 'STALE') {
+    return {
+      label: lastUpdateFormatted
+        ? `Stale · last update ${lastUpdateFormatted}`
+        : 'Stale',
+      tone: 'neutral',
+      isClosed: false,
+      isStaleOrCached: true,
+      lastUpdateFormatted,
+      tooltip: 'Live feed has paused; showing the last real price and timestamp.',
+    };
+  }
+
   // Only show cached/stale when the live quote itself is NOT fresh (never contradict fresh live quotes!)
   if (
     !hasFreshLiveQuote &&
-    (input.dataState === 'STALE' || quoteIsStale || Boolean(input.candlesStale))
+    (quoteIsStale || Boolean(input.candlesStale))
   ) {
     return {
       label: lastUpdateFormatted

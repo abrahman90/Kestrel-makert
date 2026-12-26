@@ -250,8 +250,8 @@ export function detectCandlestickPatterns(candles: Candle[]): DetectedPattern[] 
   return patterns;
 }
 
-export function formatPrice(value: number, decimals: number): string {
-  if (!Number.isFinite(value)) return '—';
+export function formatPrice(value: number | null | undefined, decimals: number): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   if (value >= 1000 && decimals <= 2) {
     return value.toLocaleString('en-US', {
       minimumFractionDigits: decimals,

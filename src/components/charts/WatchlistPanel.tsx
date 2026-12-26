@@ -55,7 +55,10 @@ const COLUMN_OPTIONS: { key: keyof WatchlistColumnsConfig; label: string }[] = [
   { key: 'extendedHours', label: 'Extended Hours' },
 ];
 
-function renderTradingViewPrice(price: number, decimals: number, category: string) {
+function renderTradingViewPrice(price: number | null | undefined, decimals: number, category: string) {
+  if (typeof price !== 'number' || !Number.isFinite(price)) {
+    return <span className="text-[11px] font-sans text-[var(--text-muted)]">No data</span>;
+  }
   const formatted = formatPrice(price, decimals);
   // Forex fractional pipet superscript (e.g. 206.48⁸ or 1.0694⁸) matching TradingView
   if (category === 'Forex' && (decimals === 3 || decimals === 5) && formatted.length > 2) {
@@ -244,7 +247,16 @@ export function WatchlistPanel({
       prefs.symbolDisplay === 'name'
         ? `${item.symbol} · ${getInstrumentServerName(item)}`
         : getInstrumentServerName(item);
-    const up = item.changePercent >= 0;
+    const hasPrice = typeof item.price === 'number' && Number.isFinite(item.price) && item.dataStatus !== 'NO_DATA';
+    const up = (item.changePercent ?? 0) >= 0;
+    const feedBadge =
+      item.dataStatus === 'NO_DATA' || !hasPrice
+        ? 'NO DATA'
+        : item.dataStatus === 'CLOSED' || item.status === 'Closed'
+          ? 'CLOSED'
+          : item.dataStatus === 'STALE'
+            ? 'STALE'
+            : null;
 
     return (
       <div
@@ -268,8 +280,15 @@ export function WatchlistPanel({
             <InstrumentLogo symbol={item.symbol} category={item.category} size={20} />
           )}
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-sans font-semibold text-[var(--text-primary)] truncate leading-tight">
-              {primaryLabel}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-sans font-semibold text-[var(--text-primary)] truncate leading-tight">
+                {primaryLabel}
+              </span>
+              {feedBadge && (
+                <span className="shrink-0 text-[9px] font-mono font-semibold px-1 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                  {feedBadge}
+                </span>
+              )}
             </div>
             {!prefs.tableView && (
               <div className="text-[11px] font-sans text-[var(--text-muted)] truncate leading-tight mt-0.5">
@@ -290,21 +309,21 @@ export function WatchlistPanel({
             {prefs.columns.change && (
               <span
                 className={`w-[50px] text-right ${
-                  up ? 'text-[#089981]' : 'text-[#F23645]'
+                  !hasPrice ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'
                 }`}
               >
-                {item.change >= 0 ? '+' : ''}
-                {formatPrice(item.change, item.decimals)}
+                {!hasPrice
+                  ? '—'
+                  : `${(item.change ?? 0) >= 0 ? '+' : ''}${formatPrice(item.change, item.decimals)}`}
               </span>
             )}
             {prefs.columns.changePercent && (
               <span
                 className={`w-[50px] text-right font-medium ${
-                  up ? 'text-[#089981]' : 'text-[#F23645]'
+                  !hasPrice ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'
                 }`}
               >
-                {up ? '+' : ''}
-                {item.changePercent.toFixed(2)}%
+                {!hasPrice ? '—' : `${up ? '+' : ''}${(item.changePercent ?? 0).toFixed(2)}%`}
               </span>
             )}
             {prefs.columns.volume && (
