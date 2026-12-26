@@ -126,12 +126,18 @@ function getQuoteUnit(inst: Instrument): string {
   return 'USD';
 }
 
-function deriveOscillatorSignal(rsi: number): Instrument['maSignal'] {
+function deriveOscillatorSignal(rsi: number | null | undefined): Instrument['maSignal'] {
+  if (typeof rsi !== 'number' || !Number.isFinite(rsi)) return 'Neutral';
   if (rsi <= 32) return 'Strong Buy';
   if (rsi <= 44) return 'Buy';
   if (rsi >= 68) return 'Strong Sell';
   if (rsi >= 56) return 'Sell';
   return 'Neutral';
+}
+
+function formatOptionalFixed(value: number | null | undefined, digits: number, suffix = ''): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return `${value.toFixed(digits)}${suffix}`;
 }
 
 function SparklineSvg({ points, positive }: { points: number[]; positive: boolean }) {
@@ -368,12 +374,12 @@ export function ScreenerScreen() {
     } else {
       baseList = instruments.filter((inst) => {
         if (category !== 'All' && inst.category !== category) return false;
-        if (minPrice !== '' && inst.price < parseFloat(minPrice)) return false;
-        if (maxPrice !== '' && inst.price > parseFloat(maxPrice)) return false;
-        if (minChangePct !== '' && inst.changePercent < parseFloat(minChangePct)) return false;
-        if (maxChangePct !== '' && inst.changePercent > parseFloat(maxChangePct)) return false;
-        if (minRsi !== '' && inst.rsi14 < parseFloat(minRsi)) return false;
-        if (maxRsi !== '' && inst.rsi14 > parseFloat(maxRsi)) return false;
+        if (minPrice !== '' && (typeof inst.price !== 'number' || inst.price < parseFloat(minPrice))) return false;
+        if (maxPrice !== '' && (typeof inst.price !== 'number' || inst.price > parseFloat(maxPrice))) return false;
+        if (minChangePct !== '' && (typeof inst.changePercent !== 'number' || inst.changePercent < parseFloat(minChangePct))) return false;
+        if (maxChangePct !== '' && (typeof inst.changePercent !== 'number' || inst.changePercent > parseFloat(maxChangePct))) return false;
+        if (minRsi !== '' && (typeof inst.rsi14 !== 'number' || inst.rsi14 < parseFloat(minRsi))) return false;
+        if (maxRsi !== '' && (typeof inst.rsi14 !== 'number' || inst.rsi14 > parseFloat(maxRsi))) return false;
         if (maFilter !== 'All' && inst.maSignal !== maFilter) return false;
         return true;
       });
@@ -446,9 +452,9 @@ export function ScreenerScreen() {
       i.category,
       formatPrice(i.price, i.decimals),
       formatPrice(i.change, i.decimals),
-      `${i.changePercent.toFixed(2)}%`,
+      formatOptionalFixed(i.changePercent, 2, '%'),
       i.volumeLabel,
-      i.rsi14.toFixed(1),
+      formatOptionalFixed(i.rsi14, 1),
       i.maSignal,
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -1086,15 +1092,16 @@ export function ScreenerScreen() {
                       <div className="text-xs font-semibold text-[var(--text-primary)]">
                         {formatPrice(inst.price, inst.decimals)}
                       </div>
-                      <div className={`text-[11px] font-medium ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                        {up ? '+' : ''}
-                        {inst.changePercent.toFixed(2)}%
+                      <div className={`text-[11px] font-medium ${typeof inst.changePercent !== 'number' ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                        {typeof inst.changePercent === 'number' && Number.isFinite(inst.changePercent)
+                          ? `${up ? '+' : ''}${inst.changePercent.toFixed(2)}%`
+                          : '—'}
                       </div>
                     </div>
                   </div>
                   <SparklineSvg points={inst.sparkline} positive={up} />
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--text-muted)]">RSI {inst.rsi14.toFixed(1)}</span>
+                    <span className="text-[var(--text-muted)]">RSI {formatOptionalFixed(inst.rsi14, 1)}</span>
                     <RatingCell signal={inst.maSignal} />
                   </div>
                 </button>
@@ -1223,12 +1230,21 @@ export function ScreenerScreen() {
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]/50">
               {filtered.map((inst) => {
-                const up = inst.changePercent >= 0;
+                const hasPct = typeof inst.changePercent === 'number' && Number.isFinite(inst.changePercent);
+                const up = hasPct && inst.changePercent >= 0;
                 const unit = convertCurrency ? displayCurrency : getQuoteUnit(inst);
                 const rangePct =
-                  inst.low24h > 0 ? ((inst.high24h - inst.low24h) / inst.low24h) * 100 : 0;
+                  typeof inst.low24h === 'number' &&
+                  typeof inst.high24h === 'number' &&
+                  inst.low24h > 0
+                    ? ((inst.high24h - inst.low24h) / inst.low24h) * 100
+                    : null;
                 const dist52wHigh =
-                  inst.high52w > 0 ? ((inst.price - inst.high52w) / inst.high52w) * 100 : 0;
+                  typeof inst.price === 'number' &&
+                  typeof inst.high52w === 'number' &&
+                  inst.high52w > 0
+                    ? ((inst.price - inst.high52w) / inst.high52w) * 100
+                    : null;
                 const oscRating = deriveOscillatorSignal(inst.rsi14);
 
                 return (
@@ -1258,9 +1274,8 @@ export function ScreenerScreen() {
                           <span>{formatPrice(inst.price, inst.decimals)}</span>
                           <span className="ml-1 text-[10px] text-[var(--text-muted)]">{unit}</span>
                         </td>
-                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium whitespace-nowrap ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                          {up ? '+' : ''}
-                          {inst.changePercent.toFixed(2)}%
+                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium whitespace-nowrap ${!hasPct ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                          {hasPct ? `${up ? '+' : ''}${inst.changePercent.toFixed(2)}%` : '—'}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-secondary)] whitespace-nowrap`}>
                           {inst.volumeLabel}
@@ -1275,7 +1290,7 @@ export function ScreenerScreen() {
                           {formatPrice(inst.high24h, inst.decimals)}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-primary)] whitespace-nowrap`}>
-                          {inst.rsi14.toFixed(2)}
+                          {formatOptionalFixed(inst.rsi14, 2)}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-left text-[var(--text-secondary)] whitespace-nowrap`}>
                           {inst.sectorOrBase || inst.category}
@@ -1292,19 +1307,19 @@ export function ScreenerScreen() {
                           {formatPrice(inst.price, inst.decimals)}
                           <span className="ml-1 text-[10px] text-[var(--text-muted)]">{unit}</span>
                         </td>
-                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                          {up ? '+' : ''}
-                          {inst.changePercent.toFixed(2)}%
+                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium ${!hasPct ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                          {hasPct ? `${up ? '+' : ''}${inst.changePercent.toFixed(2)}%` : '—'}
                         </td>
-                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                          {inst.change >= 0 ? '+' : ''}
-                          {formatPrice(inst.change, inst.decimals)}
+                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums ${typeof inst.change !== 'number' ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                          {typeof inst.change === 'number' && Number.isFinite(inst.change)
+                            ? `${inst.change >= 0 ? '+' : ''}${formatPrice(inst.change, inst.decimals)}`
+                            : '—'}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-secondary)]`}>
                           {formatPrice(inst.prevClose, inst.decimals)}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-primary)]`}>
-                          {rangePct.toFixed(2)}%
+                          {formatOptionalFixed(rangePct, 2, '%')}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-secondary)]`}>
                           {formatPrice(inst.high52w, inst.decimals)}
@@ -1312,9 +1327,8 @@ export function ScreenerScreen() {
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-secondary)]`}>
                           {formatPrice(inst.low52w, inst.decimals)}
                         </td>
-                        <td className={`px-4 ${rowPadClass} text-right font-mono tabular-nums ${dist52wHigh >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                          {dist52wHigh >= 0 ? '+' : ''}
-                          {dist52wHigh.toFixed(2)}%
+                        <td className={`px-4 ${rowPadClass} text-right font-mono tabular-nums ${dist52wHigh === null ? 'text-[var(--text-muted)]' : dist52wHigh >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                          {dist52wHigh === null ? '—' : `${dist52wHigh >= 0 ? '+' : ''}${dist52wHigh.toFixed(2)}%`}
                         </td>
                       </>
                     )}
@@ -1331,7 +1345,7 @@ export function ScreenerScreen() {
                           <RatingCell signal={oscRating} />
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-primary)]`}>
-                          {inst.rsi14.toFixed(2)}
+                          {formatOptionalFixed(inst.rsi14, 2)}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-primary)]`}>
                           {formatPrice(inst.price, inst.decimals)}
@@ -1371,9 +1385,8 @@ export function ScreenerScreen() {
                           {formatPrice(inst.price, inst.decimals)}
                           <span className="ml-1 text-[10px] text-[var(--text-muted)]">{unit}</span>
                         </td>
-                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                          {up ? '+' : ''}
-                          {inst.changePercent.toFixed(2)}%
+                        <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums font-medium ${!hasPct ? 'text-[var(--text-muted)]' : up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                          {hasPct ? `${up ? '+' : ''}${inst.changePercent.toFixed(2)}%` : '—'}
                         </td>
                         <td className={`px-3 ${rowPadClass} text-right font-mono tabular-nums text-[var(--text-secondary)]`}>
                           {formatPrice(inst.bid, inst.decimals)}

@@ -1548,33 +1548,46 @@ export function ChartWorkspace({
       if (!inst) return;
       const dec = inst.decimals;
       const effectivePrice =
-        typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : inst.price;
+        typeof price === 'number' && Number.isFinite(price) && price > 0
+          ? price
+          : typeof inst.price === 'number' && Number.isFinite(inst.price) && inst.price > 0
+            ? inst.price
+            : null;
       const effectiveBid =
         typeof bid === 'number' && Number.isFinite(bid) && bid > 0 ? bid : effectivePrice;
       const effectiveAsk =
         typeof ask === 'number' && Number.isFinite(ask) && ask > 0 ? ask : effectivePrice;
 
       if (sidebarPriceRef.current) {
-        sidebarPriceRef.current.textContent = formatPrice(effectivePrice, dec);
+        sidebarPriceRef.current.textContent =
+          effectivePrice !== null ? formatPrice(effectivePrice, dec) : 'No data';
       }
       if (sidebarBidAskRef.current) {
         sidebarBidAskRef.current.textContent = `${formatPrice(effectiveBid, dec)} / ${formatPrice(effectiveAsk, dec)}`;
       }
       if (sidebarSpreadRef.current) {
-        const diff = Math.max(0, effectiveAsk - effectiveBid);
+        const diff =
+          effectiveAsk !== null && effectiveBid !== null ? Math.max(0, effectiveAsk - effectiveBid) : 0;
         if (diff > 0) {
           const pipFactor = dec >= 4 ? Math.pow(10, dec - 1) : Math.pow(10, dec);
           const pips = diff * pipFactor;
           sidebarSpreadRef.current.textContent =
             dec >= 3 ? `${pips.toFixed(1)} pips` : formatPrice(diff, dec);
         } else {
-          sidebarSpreadRef.current.textContent = inst.spread;
+          sidebarSpreadRef.current.textContent = inst.spread || '—';
         }
       }
 
       // Sync browser tab title like TradingView (e.g. "XAUUSD 3,657.35 ▲ +0.89%")
       if (typeof document !== 'undefined') {
         const compactSym = inst.symbol.replace('/', '');
+        if (effectivePrice === null) {
+          const nextTitle = `${compactSym} · Kestrel Markets`;
+          if (document.title !== nextTitle) {
+            document.title = nextTitle;
+          }
+          return;
+        }
         const tabPrice =
           effectivePrice >= 1000
             ? effectivePrice.toLocaleString('en-US', {
@@ -1583,10 +1596,10 @@ export function ChartWorkspace({
               })
             : effectivePrice.toFixed(dec);
         const pct =
-          inst.prevClose > 0
+          typeof inst.prevClose === 'number' && Number.isFinite(inst.prevClose) && inst.prevClose > 0
             ? ((effectivePrice - inst.prevClose) / inst.prevClose) * 100
             : inst.changePercent;
-        const safePct = Number.isFinite(pct) ? pct : 0;
+        const safePct = typeof pct === 'number' && Number.isFinite(pct) ? pct : 0;
         const arrow = safePct >= 0 ? '▲' : '▼';
         const sign = safePct >= 0 ? '+' : '';
         const nextTitle = `${compactSym} ${tabPrice} ${arrow} ${sign}${safePct.toFixed(2)}%`;
@@ -4484,15 +4497,24 @@ export function ChartWorkspace({
                       </div>
                       {(() => {
                         const storePrice = liveSeriesStoreRef.current?.getCurrentPrice() ?? instrument.price;
-                        const rangePct = Math.max(
-                          4,
-                          Math.min(
-                            100,
-                            ((storePrice - instrument.low24h) /
-                              Math.max(1e-9, instrument.high24h - instrument.low24h)) *
-                              100
-                          )
-                        );
+                        const hasRange =
+                          typeof storePrice === 'number' &&
+                          Number.isFinite(storePrice) &&
+                          typeof instrument.low24h === 'number' &&
+                          Number.isFinite(instrument.low24h) &&
+                          typeof instrument.high24h === 'number' &&
+                          Number.isFinite(instrument.high24h);
+                        const rangePct = hasRange
+                          ? Math.max(
+                              4,
+                              Math.min(
+                                100,
+                                ((storePrice - instrument.low24h) /
+                                  Math.max(1e-9, instrument.high24h - instrument.low24h)) *
+                                  100
+                              )
+                            )
+                          : 0;
                         return (
                           <div className="h-[4px] bg-[var(--bg-canvas)] rounded-full overflow-hidden flex items-center">
                             <div
@@ -4525,7 +4547,11 @@ export function ChartWorkspace({
                       </div>
                       <div>
                         <span className="text-[11px] text-[var(--text-muted)] block">RSI (14)</span>
-                        <span className="tabular-nums font-medium text-[var(--text-primary)]">{instrument.rsi14.toFixed(1)}</span>
+                        <span className="tabular-nums font-medium text-[var(--text-primary)]">
+                          {typeof instrument.rsi14 === 'number' && Number.isFinite(instrument.rsi14)
+                            ? instrument.rsi14.toFixed(1)
+                            : '—'}
+                        </span>
                       </div>
                       <div>
                         <span className="text-[11px] text-[var(--text-muted)] block">52W Range</span>

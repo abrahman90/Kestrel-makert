@@ -259,7 +259,7 @@ export function NewsScreen() {
                         >
                           <CandlestickChart className="w-3.5 h-3.5 text-[#2962FF]" />
                           <span className="font-mono font-semibold text-[var(--text-primary)]">{sym}</span>
-                          {inst && (
+                          {inst && typeof inst.changePercent === 'number' && Number.isFinite(inst.changePercent) && (
                             <span
                               className={`font-mono tabular-nums ${
                                 inst.changePercent >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
