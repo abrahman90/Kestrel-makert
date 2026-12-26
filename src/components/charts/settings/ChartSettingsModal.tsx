@@ -806,7 +806,7 @@ export function ChartSettingsModal({
                 <SettingSection title="Buttons & Margins">
                   <SettingSelect
                     label="Navigation"
-                    value={draft.navigationButtonsVisibility ?? 'always'}
+                    value={draft.navigationButtonsVisibility ?? 'hover'}
                     options={VISIBILITY_OPTIONS}
                     onChange={(val) => patchDraft({ navigationButtonsVisibility: val })}
                   />

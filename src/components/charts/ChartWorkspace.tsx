@@ -4193,17 +4193,11 @@ export function ChartWorkspace({
               />
             )}
 
-            {/* Floating Hover Chart Zoom / Pan / Reset Buttons (TradingView bottom-center style) */}
+            {/* Floating Hover Chart Zoom / Pan / Reset Buttons (TradingView bottom-center style: hidden until hovered) */}
             {replay.phase !== 'active' &&
               (visualSettings.navigationButtonsVisibility ?? 'hover') !== 'hidden' && (
               <div className="hidden sm:flex group/navpill absolute bottom-4 left-1/2 -translate-x-1/2 z-20 pt-8 pb-3 px-12">
-                <div
-                  className={`flex items-center gap-3 transition-opacity duration-200 ${
-                    (visualSettings.navigationButtonsVisibility ?? 'hover') === 'hover'
-                      ? 'opacity-0 group-hover/navpill:opacity-100 focus-within:opacity-100'
-                      : 'opacity-100'
-                  }`}
-                >
+                <div className="flex items-center gap-3 transition-opacity duration-200 opacity-0 pointer-events-none group-hover/navpill:opacity-100 group-hover/navpill:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
                   {/* Zoom Out (−) / Zoom In (+) */}
                   <div className="flex items-center gap-1.5">
                     <button
