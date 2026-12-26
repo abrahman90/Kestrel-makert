@@ -178,10 +178,12 @@ CREATE TABLE IF NOT EXISTS price_alerts (
   expires_at          TIMESTAMPTZ  NOT NULL,
   triggered_at        TIMESTAMPTZ,
   last_price          DOUBLE PRECISION,
+  last_checked_at     TIMESTAMPTZ,
   version             INTEGER      NOT NULL DEFAULT 1,
   created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_price_alerts_active_sym ON price_alerts(status, symbol);
 CREATE INDEX IF NOT EXISTS idx_price_alerts_user ON price_alerts(user_id, created_at DESC);
 
@@ -194,10 +196,29 @@ CREATE TABLE IF NOT EXISTS notifications (
   message             TEXT         NOT NULL,
   delivery_status     VARCHAR(24)  NOT NULL DEFAULT 'SENT', -- PENDING | SENT | FAILED | SKIPPED
   failure_reason      TEXT,
+  retry_count         INTEGER      NOT NULL DEFAULT 0,
+  max_retries         INTEGER      NOT NULL DEFAULT 5,
+  next_retry_at       TIMESTAMPTZ,
+  recipient_email     VARCHAR(255),
+  email_subject       TEXT,
+  email_text          TEXT,
+  email_html          TEXT,
+  retry_claimed_at    TIMESTAMPTZ,
   sent_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   read_at             TIMESTAMPTZ
 );
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS max_retries INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS recipient_email VARCHAR(255);
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS email_subject TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS email_text TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS email_html TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS retry_claimed_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_notifications_user_sent ON notifications(user_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_email_retry
+  ON notifications (next_retry_at ASC)
+  WHERE channel = 'EMAIL' AND delivery_status = 'PENDING' AND next_retry_at IS NOT NULL;
 
 -- 6. News & Economic Calendar
 CREATE TABLE IF NOT EXISTS news_articles (

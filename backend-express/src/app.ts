@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import { assertValidJwtSecret, config } from './config.js';
+import { assertValidJwtSecret, config, isCorsOriginAllowed } from './config.js';
 import { checkDbHealth } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -52,27 +52,7 @@ async function ensureServerlessReady(): Promise<void> {
   await serverlessInitPromise;
 }
 
-function isCorsOriginAllowed(rawOrigin: string): boolean {
-  const origin = rawOrigin.trim().replace(/\/+$/, '');
-  const allowed = new Set([...config.corsAllowedOrigins, config.appPublicUrl]);
-  if (process.env.VERCEL === '1') {
-    allowed.add('https://*.vercel.app');
-  }
-
-  for (const pattern of allowed) {
-    if (!pattern) continue;
-    if (pattern === '*' || pattern === origin) return true;
-    if (pattern.includes('*')) {
-      const escaped = pattern
-        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*/g, '[^/]+');
-      if (new RegExp(`^${escaped}$`, 'i').test(origin)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
+export { isCorsOriginAllowed };
 
 export function createApp() {
   // Refuse to create/boot the Express app (including Vercel serverless) with an invalid JWT_SECRET

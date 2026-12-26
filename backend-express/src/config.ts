@@ -53,9 +53,7 @@ export const config = {
   appPublicUrl: envStr('APP_PUBLIC_URL', 'http://localhost:3000').replace(/\/+$/, ''),
   corsAllowedOrigins: envStr(
     'CORS_ALLOWED_ORIGINS',
-    process.env.VERCEL === '1'
-      ? 'https://*.vercel.app,http://localhost:3000,http://localhost:5173'
-      : 'http://localhost:3000,http://localhost:5173'
+    'http://localhost:3000,http://localhost:5173'
   )
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
@@ -104,6 +102,9 @@ export const config = {
     finnhubApiKey: envStr('FINNHUB_API_KEY', ''),
     alertMaxTickAgeSeconds: envInt('ALERT_MAX_TICK_AGE_SECONDS', 60),
     alertMaxEmailsPerHour: envInt('ALERT_MAX_EMAILS_PER_HOUR', 20),
+    alertCheckIntervalMs: envInt('ALERT_CHECK_INTERVAL_MS', 15_000),
+    emailRetryMaxAttempts: envInt('EMAIL_RETRY_MAX_ATTEMPTS', 5),
+    emailRetryPollMs: envInt('EMAIL_RETRY_POLL_MS', 15_000),
   },
 
   smtp: (() => {
@@ -199,4 +200,24 @@ export function maxHistoryBarsForPlan(planTier?: string | null): number {
   return (planTier || 'FREE').toUpperCase() === 'PRO'
     ? config.plans.proMaxHistoryBars
     : config.plans.freeMaxHistoryBars;
+}
+
+/**
+ * Strict exact-origin CORS allowlist (no wildcard *.vercel.app or * origins).
+ * Only origins explicitly configured in CORS_ALLOWED_ORIGINS (or APP_PUBLIC_URL) are allowed.
+ */
+export function isCorsOriginAllowed(
+  rawOrigin: string,
+  allowedOrigins: string[] = [...config.corsAllowedOrigins, config.appPublicUrl]
+): boolean {
+  const origin = rawOrigin.trim().replace(/\/+$/, '');
+  if (!origin) return false;
+  for (const rawPattern of allowedOrigins) {
+    const pattern = rawPattern.trim().replace(/\/+$/, '');
+    if (!pattern || pattern.includes('*')) continue;
+    if (pattern.toLowerCase() === origin.toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
 }

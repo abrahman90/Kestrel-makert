@@ -5,6 +5,7 @@ services:
     rootDir: backend-express
     dockerfilePath: ./Dockerfile
     plan: starter
+    numInstances: 1
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
@@ -17,6 +18,10 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
       - key: APP_PUBLIC_URL
         sync: false
       - key: CORS_ALLOWED_ORIGINS
@@ -29,6 +34,12 @@ services:
         value: "true"
       - key: BIQUOTE_BASE_URL
         value: https://biquote.io
+      - key: ALERT_CHECK_INTERVAL_MS
+        value: "15000"
+      - key: EMAIL_RETRY_MAX_ATTEMPTS
+        value: "5"
+      - key: EMAIL_RETRY_POLL_MS
+        value: "15000"
       - key: TWELVEDATA_API_KEY
         sync: false
       - key: FINNHUB_API_KEY
