@@ -37,7 +37,27 @@ import { Button, Panel, SegmentedTabs, Select } from '../ui/DesignSystem';
 type WindowPreset = '24h' | '7d';
 type PerfModeFilter = 'ALL' | 'baseline' | 'optimized';
 
-const TIMEFRAME_OPTIONS = ['ALL', '1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'] as const;
+const TIMEFRAME_OPTIONS = [
+  'ALL',
+  '1m',
+  '2m',
+  '3m',
+  '5m',
+  '10m',
+  '15m',
+  '30m',
+  '45m',
+  '1h',
+  '2h',
+  '3h',
+  '4h',
+  '1D',
+  '1W',
+  '1M',
+  '3M',
+  '6M',
+  '12M',
+] as const;
 
 const STATUS_BADGE_CLASSES: Record<ThresholdStatus, string> = {
   green: 'bg-[#089981]/15 text-[#089981] border-[#089981]/35',

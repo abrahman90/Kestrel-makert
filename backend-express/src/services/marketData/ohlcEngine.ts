@@ -5,6 +5,7 @@ import { MemoryLruCache } from '../../cache/memoryStore.js';
 import {
   CandleDto,
   eventBus,
+  getBucketStartSeconds,
   TIMEFRAME_SECONDS,
   Timeframe,
   VALID_TIMEFRAMES,
@@ -260,29 +261,105 @@ const KESTREL_TO_BINANCE: Record<string, string> = Object.fromEntries(
   Object.entries(BINANCE_TO_KESTREL).map(([k, v]) => [v, k])
 );
 
-const BINANCE_INTERVAL: Record<Timeframe, string> = {
+const BINANCE_INTERVAL: Partial<Record<Timeframe, string>> = {
   '1m': '1m',
+  '3m': '3m',
   '5m': '5m',
   '15m': '15m',
   '30m': '30m',
   '1h': '1h',
+  '2h': '2h',
   '4h': '4h',
   '1D': '1d',
   '1W': '1w',
   '1M': '1M',
 };
 
-const TWELVEDATA_INTERVAL: Record<Timeframe, string> = {
+const BINANCE_RESAMPLE_SOURCE: Partial<Record<Timeframe, { sourceTf: Timeframe; factor: number }>> = {
+  '2m': { sourceTf: '1m', factor: 2 },
+  '10m': { sourceTf: '5m', factor: 2 },
+  '45m': { sourceTf: '15m', factor: 3 },
+  '3h': { sourceTf: '1h', factor: 3 },
+  '3M': { sourceTf: '1M', factor: 3 },
+  '6M': { sourceTf: '1M', factor: 6 },
+  '12M': { sourceTf: '1M', factor: 12 },
+};
+
+const BIQUOTE_RESAMPLE_SOURCE: Partial<Record<Timeframe, { sourceTf: Timeframe; factor: number }>> = {
+  '2m': { sourceTf: '1m', factor: 2 },
+  '3m': { sourceTf: '1m', factor: 3 },
+  '10m': { sourceTf: '5m', factor: 2 },
+  '45m': { sourceTf: '15m', factor: 3 },
+  '2h': { sourceTf: '1h', factor: 2 },
+  '3h': { sourceTf: '1h', factor: 3 },
+  '1W': { sourceTf: '1D', factor: 7 },
+  '1M': { sourceTf: '1D', factor: 31 },
+  '3M': { sourceTf: '1D', factor: 92 },
+  '6M': { sourceTf: '1D', factor: 183 },
+  '12M': { sourceTf: '1D', factor: 366 },
+};
+
+const TWELVEDATA_INTERVAL: Partial<Record<Timeframe, string>> = {
   '1m': '1min',
   '5m': '5min',
   '15m': '15min',
   '30m': '30min',
+  '45m': '45min',
   '1h': '1h',
+  '2h': '2h',
   '4h': '4h',
   '1D': '1day',
   '1W': '1week',
   '1M': '1month',
 };
+
+const TWELVEDATA_RESAMPLE_SOURCE: Partial<Record<Timeframe, { sourceTf: Timeframe; factor: number }>> = {
+  '2m': { sourceTf: '1m', factor: 2 },
+  '3m': { sourceTf: '1m', factor: 3 },
+  '10m': { sourceTf: '5m', factor: 2 },
+  '3h': { sourceTf: '1h', factor: 3 },
+  '3M': { sourceTf: '1M', factor: 3 },
+  '6M': { sourceTf: '1M', factor: 6 },
+  '12M': { sourceTf: '1M', factor: 12 },
+};
+
+/**
+ * Exact lossless OHLCV aggregation from real lower-timeframe candles into a higher timeframe.
+ * Never fabricates prices or fills missing gaps; returns strictly chronological bars.
+ */
+export function resampleCandles(
+  sourceCandles: CandleDto[],
+  targetTf: Timeframe,
+  decimals: number
+): CandleDto[] {
+  if (sourceCandles.length === 0) return [];
+  const sorted = [...sourceCandles].sort((a, b) => a.time - b.time);
+  const buckets = new Map<number, CandleDto>();
+
+  for (const bar of sorted) {
+    const bucketTime = getBucketStartSeconds(bar.time, targetTf);
+    const existing = buckets.get(bucketTime);
+    if (!existing) {
+      buckets.set(bucketTime, {
+        time: bucketTime,
+        open: roundToDecimals(bar.open, decimals),
+        high: roundToDecimals(bar.high, decimals),
+        low: roundToDecimals(bar.low, decimals),
+        close: roundToDecimals(bar.close, decimals),
+        volume: Number((bar.volume || 0).toFixed(4)),
+        dataSource: bar.dataSource,
+      });
+    } else {
+      existing.high = roundToDecimals(Math.max(existing.high, bar.high), decimals);
+      existing.low = roundToDecimals(Math.min(existing.low, bar.low), decimals);
+      existing.close = roundToDecimals(bar.close, decimals);
+      existing.volume = Number((existing.volume + (bar.volume || 0)).toFixed(4));
+      if (bar.dataSource) existing.dataSource = bar.dataSource;
+    }
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
 
 function mapAssetClassToCategory(assetClass: string): SymbolMeta['category'] {
   switch (assetClass.toUpperCase()) {
@@ -313,7 +390,20 @@ const NY_WEEKEND_FMT = new Intl.DateTimeFormat('en-US', {
   hour12: false,
 });
 
-const INTRADAY_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '30m', '1h', '4h']);
+const INTRADAY_TIMEFRAMES = new Set<Timeframe>([
+  '1m',
+  '2m',
+  '3m',
+  '5m',
+  '10m',
+  '15m',
+  '30m',
+  '45m',
+  '1h',
+  '2h',
+  '3h',
+  '4h',
+]);
 
 /**
  * Returns true when `epochSec` falls inside the official global weekend market closure
@@ -1419,8 +1509,7 @@ class MarketDataEngine {
       const key = `${symbol}|${tf}`;
       const existing = this.formingCandles.get(key);
       if (!existing) continue;
-      const tfSec = TIMEFRAME_SECONDS[tf];
-      const bucket = Math.floor(timeSec / tfSec) * tfSec;
+      const bucket = getBucketStartSeconds(timeSec, tf);
       if (bucket < existing.time) continue;
 
       if (bucket === existing.time) {
@@ -1700,29 +1789,42 @@ class MarketDataEngine {
     const binanceSym = KESTREL_TO_BINANCE[meta.symbol];
     if (binanceSym && config.marketData.mode !== 'simulated' && config.marketData.binanceEnabled) {
       try {
-        const qs = new URLSearchParams({
-          symbol: binanceSym,
-          interval: BINANCE_INTERVAL[timeframe],
-          limit: String(Math.min(1000, Math.max(50, limit))),
-        });
-        if (beforeSec !== undefined) {
-          qs.set('endTime', String(beforeSec * 1000 - 1));
-        }
-        const resp = await fetch(`https://data-api.binance.vision/api/v3/klines?${qs.toString()}`, {
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (resp.ok) {
-          const raw = (await resp.json()) as unknown[][];
-          if (Array.isArray(raw) && raw.length > 0) {
-            return raw.map((k) => ({
-              time: Math.floor(Number(k[0]) / 1000),
-              open: roundToDecimals(Number(k[1]), meta.decimals),
-              high: roundToDecimals(Number(k[2]), meta.decimals),
-              low: roundToDecimals(Number(k[3]), meta.decimals),
-              close: roundToDecimals(Number(k[4]), meta.decimals),
-              volume: Number(k[5]) || 0,
-              dataSource: 'binance',
-            }));
+        const nativeBinanceInterval = BINANCE_INTERVAL[timeframe];
+        const resampleCfg = !nativeBinanceInterval ? BINANCE_RESAMPLE_SOURCE[timeframe] : undefined;
+        const fetchInterval =
+          nativeBinanceInterval ??
+          (resampleCfg ? BINANCE_INTERVAL[resampleCfg.sourceTf] : undefined);
+        if (fetchInterval) {
+          const requestedCount = resampleCfg
+            ? Math.min(1000, Math.max(100, limit * resampleCfg.factor))
+            : Math.min(1000, Math.max(50, limit));
+          const qs = new URLSearchParams({
+            symbol: binanceSym,
+            interval: fetchInterval,
+            limit: String(requestedCount),
+          });
+          if (beforeSec !== undefined) {
+            qs.set('endTime', String(beforeSec * 1000 - 1));
+          }
+          const resp = await fetch(`https://data-api.binance.vision/api/v3/klines?${qs.toString()}`, {
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (resp.ok) {
+            const raw = (await resp.json()) as unknown[][];
+            if (Array.isArray(raw) && raw.length > 0) {
+              const parsed: CandleDto[] = raw.map((k) => ({
+                time: Math.floor(Number(k[0]) / 1000),
+                open: roundToDecimals(Number(k[1]), meta.decimals),
+                high: roundToDecimals(Number(k[2]), meta.decimals),
+                low: roundToDecimals(Number(k[3]), meta.decimals),
+                close: roundToDecimals(Number(k[4]), meta.decimals),
+                volume: Number(k[5]) || 0,
+                dataSource: 'binance',
+              }));
+              return resampleCfg
+                ? resampleCandles(parsed, timeframe, meta.decimals).slice(-limit)
+                : parsed;
+            }
           }
         }
       } catch {
@@ -1733,46 +1835,64 @@ class MarketDataEngine {
     // 1b. Live keyless Biquote OHLC for Forex, Gold/Silver, Commodities & Indices
     // Request extra raw bars so stripping closed Sat/Sun weekend bars still yields a full trading window
     if (beforeSec === undefined && biquoteClient.isConfigured() && supportsBiquoteSymbol(meta.symbol)) {
-      const requestedRaw = Math.min(1000, Math.max(100, Math.ceil(limit * 1.45)));
-      const bqBars = filterClosedMarketWeekendBars(
-        await biquoteClient.fetchOhlcCandles(meta.symbol, timeframe, requestedRaw, meta.decimals),
+      const bqResample = BIQUOTE_RESAMPLE_SOURCE[timeframe];
+      const fetchTf = bqResample ? bqResample.sourceTf : timeframe;
+      const multiplier = bqResample ? bqResample.factor : 1;
+      const requestedRaw = Math.min(1000, Math.max(100, Math.ceil(limit * multiplier * 1.45)));
+      const rawBqBars = filterClosedMarketWeekendBars(
+        await biquoteClient.fetchOhlcCandles(meta.symbol, fetchTf, requestedRaw, meta.decimals),
         meta.category,
-        timeframe
+        fetchTf
       );
-      if (bqBars.length > 0) {
-        return bqBars.slice(-limit);
+      if (rawBqBars.length > 0) {
+        const outBars = bqResample
+          ? resampleCandles(rawBqBars, timeframe, meta.decimals)
+          : rawBqBars;
+        return outBars.slice(-limit);
       }
     }
 
     // 2. Live Twelve Data REST OHLC if API key is configured
     if (config.marketData.twelveDataApiKey && config.marketData.mode !== 'simulated') {
       try {
-        const qs = new URLSearchParams({
-          symbol: meta.symbol,
-          interval: TWELVEDATA_INTERVAL[timeframe],
-          outputsize: String(Math.min(500, Math.max(50, limit))),
-          apikey: config.marketData.twelveDataApiKey,
-        });
-        if (beforeSec !== undefined) {
-          qs.set('end_date', new Date(beforeSec * 1000).toISOString().replace('T', ' ').slice(0, 19));
-        }
-        const resp = await fetch(`https://api.twelvedata.com/time_series?${qs.toString()}`, {
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (resp.ok) {
-          const body = (await resp.json()) as {
-            values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }>;
-          };
-          if (Array.isArray(body.values) && body.values.length > 0) {
-            return body.values.reverse().map((v) => ({
-              time: Math.floor(new Date(v.datetime.replace(' ', 'T') + 'Z').getTime() / 1000),
-              open: roundToDecimals(Number(v.open), meta.decimals),
-              high: roundToDecimals(Number(v.high), meta.decimals),
-              low: roundToDecimals(Number(v.low), meta.decimals),
-              close: roundToDecimals(Number(v.close), meta.decimals),
-              volume: Number(v.volume) || 0,
-              dataSource: 'twelvedata',
-            }));
+        const nativeTdInterval = TWELVEDATA_INTERVAL[timeframe];
+        const tdResample = !nativeTdInterval ? TWELVEDATA_RESAMPLE_SOURCE[timeframe] : undefined;
+        const fetchTdInterval =
+          nativeTdInterval ?? (tdResample ? TWELVEDATA_INTERVAL[tdResample.sourceTf] : undefined);
+        if (fetchTdInterval) {
+          const requestedCount = tdResample
+            ? Math.min(500, Math.max(100, limit * tdResample.factor))
+            : Math.min(500, Math.max(50, limit));
+          const qs = new URLSearchParams({
+            symbol: meta.symbol,
+            interval: fetchTdInterval,
+            outputsize: String(requestedCount),
+            apikey: config.marketData.twelveDataApiKey,
+          });
+          if (beforeSec !== undefined) {
+            qs.set('end_date', new Date(beforeSec * 1000).toISOString().replace('T', ' ').slice(0, 19));
+          }
+          const resp = await fetch(`https://api.twelvedata.com/time_series?${qs.toString()}`, {
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (resp.ok) {
+            const body = (await resp.json()) as {
+              values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }>;
+            };
+            if (Array.isArray(body.values) && body.values.length > 0) {
+              const parsed: CandleDto[] = body.values.reverse().map((v) => ({
+                time: Math.floor(new Date(v.datetime.replace(' ', 'T') + 'Z').getTime() / 1000),
+                open: roundToDecimals(Number(v.open), meta.decimals),
+                high: roundToDecimals(Number(v.high), meta.decimals),
+                low: roundToDecimals(Number(v.low), meta.decimals),
+                close: roundToDecimals(Number(v.close), meta.decimals),
+                volume: Number(v.volume) || 0,
+                dataSource: 'twelvedata',
+              }));
+              return tdResample
+                ? resampleCandles(parsed, timeframe, meta.decimals).slice(-limit)
+                : parsed;
+            }
           }
         }
       } catch {

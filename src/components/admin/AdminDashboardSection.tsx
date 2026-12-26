@@ -34,7 +34,26 @@ import {
 } from './AdminAnalyticsCharts';
 import { ChartPerformanceSection } from './ChartPerformanceSection';
 
-const CANONICAL_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'] as const;
+const CANONICAL_TIMEFRAMES = [
+  '1m',
+  '2m',
+  '3m',
+  '5m',
+  '10m',
+  '15m',
+  '30m',
+  '45m',
+  '1h',
+  '2h',
+  '3h',
+  '4h',
+  '1D',
+  '1W',
+  '1M',
+  '3M',
+  '6M',
+  '12M',
+] as const;
 
 const CATEGORY_PALETTE = [
   '#2962FF',
@@ -144,8 +163,8 @@ function providerColor(provider: string, idx: number): string {
 }
 
 function timeframeBarColor(tf: string): string {
-  if (tf === '1m' || tf === '5m' || tf === '15m' || tf === '30m') return '#2962FF';
-  if (tf === '1h' || tf === '4h') return '#06B6D4';
+  if (tf.endsWith('m')) return '#2962FF';
+  if (tf.endsWith('h')) return '#06B6D4';
   return '#089981';
 }
 

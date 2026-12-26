@@ -1206,7 +1206,20 @@ export function DrawingSettingsModal({
                     type="button"
                     onClick={() =>
                       onUpdate(drawing.id, {
-                        visibleIntervals: ['1m', '5m', '15m', '30m', '1h', '4h'],
+                        visibleIntervals: [
+                          '1m',
+                          '2m',
+                          '3m',
+                          '5m',
+                          '10m',
+                          '15m',
+                          '30m',
+                          '45m',
+                          '1h',
+                          '2h',
+                          '3h',
+                          '4h',
+                        ],
                       })
                     }
                     className="text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"

@@ -16,14 +16,23 @@ export const CHART_RANGE_PRESETS: ChartRangePreset[] = [
 
 const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
   '1m': 60,
+  '2m': 120,
+  '3m': 180,
   '5m': 300,
+  '10m': 600,
   '15m': 900,
   '30m': 1800,
+  '45m': 2700,
   '1h': 3600,
+  '2h': 7_200,
+  '3h': 10_800,
   '4h': 14_400,
   '1D': 86_400,
   '1W': 604_800,
   '1M': 2_592_000,
+  '3M': 7_776_000,
+  '6M': 15_552_000,
+  '12M': 31_536_000,
 };
 
 export function getTimeframeSeconds(timeframe: Timeframe): number {

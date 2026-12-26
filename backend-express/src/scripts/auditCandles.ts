@@ -38,12 +38,14 @@ const BINANCE_PAIR: Record<string, string> = {
   'AVAX/USD': 'AVAXUSDT',
 };
 
-const BINANCE_INTERVAL: Record<Timeframe, string> = {
+const BINANCE_INTERVAL: Partial<Record<Timeframe, string>> = {
   '1m': '1m',
+  '3m': '3m',
   '5m': '5m',
   '15m': '15m',
   '30m': '30m',
   '1h': '1h',
+  '2h': '2h',
   '4h': '4h',
   '1D': '1d',
   '1W': '1w',
@@ -177,10 +179,18 @@ async function fetchFreshProviderCandles(
 
   const binanceSym = BINANCE_PAIR[symbol];
   if (binanceSym) {
+    const interval = BINANCE_INTERVAL[timeframe];
+    if (!interval) {
+      return {
+        provider: 'binance',
+        bars: [],
+        error: `Resampled timeframe ${timeframe} has no direct Binance kline endpoint`,
+      };
+    }
     try {
       const qs = new URLSearchParams({
         symbol: binanceSym,
-        interval: BINANCE_INTERVAL[timeframe],
+        interval,
         limit: '1000',
       });
       const resp = await fetch(`https://data-api.binance.vision/api/v3/klines?${qs.toString()}`, {

@@ -1,5 +1,5 @@
 import type { Candle, Timeframe } from '../types/market';
-import { getTimeframeDurationSeconds } from './candleTimer';
+import { getCurrentBucketStartSeconds, getTimeframeDurationSeconds } from './candleTimer';
 
 export interface ChartContext {
   symbol: string;
@@ -450,7 +450,7 @@ export class ChartLiveSeriesStore {
 
     const len = this.candles.length;
     const last = this.candles[len - 1];
-    const bucketTime = Math.floor(tickSec / tfSec) * tfSec;
+    const bucketTime = getCurrentBucketStartSeconds(activeTf, tickSec * 1000);
 
     // Ignore ticks belonging to older closed buckets
     if (bucketTime < last.time) {

@@ -2,14 +2,23 @@ import { Instrument, PositionDrawingData, Timeframe } from '../types/market';
 
 export const ALL_TIMEFRAME_OPTIONS: { id: Timeframe; label: string; shortLabel: string }[] = [
   { id: '1m', label: '1 minute', shortLabel: '1m' },
+  { id: '2m', label: '2 minutes', shortLabel: '2m' },
+  { id: '3m', label: '3 minutes', shortLabel: '3m' },
   { id: '5m', label: '5 minutes', shortLabel: '5m' },
+  { id: '10m', label: '10 minutes', shortLabel: '10m' },
   { id: '15m', label: '15 minutes', shortLabel: '15m' },
   { id: '30m', label: '30 minutes', shortLabel: '30m' },
+  { id: '45m', label: '45 minutes', shortLabel: '45m' },
   { id: '1h', label: '1 hour', shortLabel: '1h' },
+  { id: '2h', label: '2 hours', shortLabel: '2h' },
+  { id: '3h', label: '3 hours', shortLabel: '3h' },
   { id: '4h', label: '4 hours', shortLabel: '4h' },
   { id: '1D', label: 'Daily', shortLabel: '1D' },
   { id: '1W', label: 'Weekly', shortLabel: '1W' },
   { id: '1M', label: 'Monthly', shortLabel: '1M' },
+  { id: '3M', label: '3 months', shortLabel: '3M' },
+  { id: '6M', label: '6 months', shortLabel: '6M' },
+  { id: '12M', label: '12 months', shortLabel: '12M' },
 ];
 
 export interface InstrumentTickMeta {
