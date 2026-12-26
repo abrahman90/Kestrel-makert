@@ -1944,8 +1944,17 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
     let frameMinPrice = minPrice;
     let frameMaxPrice = maxPrice;
 
-    if (imperativeCandles && replayMode !== 'active') {
-      const computed = indicatorEngineRef.current!.compute(imperativeCandles, chartStyle, indicators);
+    // Always read live candles from liveSeriesStore when not in replay mode so React-driven
+    // redraws (1-second countdown ticks, crosshair hover, UI updates) NEVER revert the canvas
+    // back to a stale React `displayCandles` snapshot and cause up/down candle flicker.
+    const liveCandlesSource =
+      imperativeCandles ??
+      (replayMode !== 'active' && liveSeriesStore && liveSeriesStore.getCandles().length > 0
+        ? liveSeriesStore.getCandles()
+        : undefined);
+
+    if (liveCandlesSource && replayMode !== 'active') {
+      const computed = indicatorEngineRef.current!.compute(liveCandlesSource, chartStyle, indicators);
       frameDisplayCandles = computed.displayCandles;
       frameIndicatorSeries = computed.indicatorSeries;
       frameTotalBars = frameDisplayCandles.length;
@@ -1989,6 +1998,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
             : instrument.decimals;
         syncOhlcLegendDom(targetCandle, dec, prevCandle);
         syncBuySellDom(frameDisplayCandles[frameDisplayCandles.length - 1], dec);
+        if (!imperativeCandles && onHoverCandle && hoverIdx !== lastHoveredBarIdxRef.current) {
+          lastHoveredBarIdxRef.current = hoverIdx;
+          if (hoverIdx === null || !frameDisplayCandles[hoverIdx]) {
+            onHoverCandle(null, null);
+          } else {
+            onHoverCandle(frameDisplayCandles[hoverIdx], hoverIdx);
+          }
+        }
       }
     } else if (frameDisplayCandles.length > 0) {
       const hoverIdx = hoverPos && hoverPos.x <= plotWidth ? xToIndex(hoverPos.x) : null;

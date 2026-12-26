@@ -1463,6 +1463,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     let binanceEverOpened = false;
     let binanceDisabled = false;
     const directBinanceLastMs = new Map<string, number>();
+    const lastEmittedQuoteSecBySymbol = new Map<string, number>();
 
     const BINANCE_PAIR_MAP: Record<string, string> = {
       BTCUSDT: 'BTC/USD',
@@ -1479,6 +1480,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       const tickSec = inst.lastUpdatedAt
         ? Math.floor(Date.parse(inst.lastUpdatedAt) / 1000) || nowSec
         : nowSec;
+      // Reject out-of-order stale quotes (e.g. from a different cold serverless container)
+      const prevEmittedSec = lastEmittedQuoteSecBySymbol.get(inst.symbol) ?? 0;
+      if (tickSec < prevEmittedSec) return;
+      lastEmittedQuoteSecBySymbol.set(inst.symbol, tickSec);
+
       const listeners = tickListenersRef.current.get(inst.symbol);
       if (listeners && listeners.size > 0) {
         const tickEvent: LiveTickEvent = {
@@ -1714,8 +1720,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           if (disposed || list.length === 0) return;
           const nowMs = Date.now();
           const nowSec = Math.floor(nowMs / 1000);
+          const activeSym = selectedSymbolRef.current;
           for (const inst of list) {
-            // Do not overwrite sub-second direct Binance WS ticks with slower REST poll
+            // Never let bulk /symbols overwrite or tick-update the active chart symbol
+            // (dedicated /quotes or direct Binance WS owns the active symbol exclusively)
+            if (inst.symbol === activeSym) continue;
             const lastDirect = directBinanceLastMs.get(inst.symbol) ?? 0;
             if (nowMs - lastDirect >= 5_000) {
               emitLiveTick(inst, nowSec);
@@ -1725,6 +1734,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             if (prev.length === 0) return list;
             const prevMap = new Map(prev.map((i) => [i.symbol, i]));
             return list.map((srv) => {
+              if (srv.symbol === activeSym) {
+                const cur = prevMap.get(srv.symbol);
+                if (cur && typeof cur.price === 'number' && Number.isFinite(cur.price) && cur.price > 0) {
+                  return cur;
+                }
+              }
               const lastDirect = directBinanceLastMs.get(srv.symbol) ?? 0;
               if (nowMs - lastDirect < 5_000) {
                 const cur = prevMap.get(srv.symbol);
