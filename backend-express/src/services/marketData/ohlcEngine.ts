@@ -43,6 +43,26 @@ export interface LiveQuote {
 }
 
 export type CandlePersistOrigin = 'provider_history' | 'tick_aggregated';
+export type CandleUpsertMode = 'provider_closed' | 'provider_forming' | 'tick_aggregated';
+
+/**
+ * Returns true strictly when a candle's interval has already closed as of `nowSec`.
+ * Prevents a still-forming bar returned by a provider from being marked `is_complete = TRUE`.
+ */
+export function isCandleBarClosed(
+  barTimeSec: number,
+  timeframe: Timeframe,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  if (!Number.isFinite(barTimeSec) || barTimeSec <= 0) return false;
+  if (timeframe === '1M') {
+    const d = new Date(barTimeSec * 1000);
+    const nextMonthSec = Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000);
+    return nextMonthSec <= nowSec;
+  }
+  const tfSec = TIMEFRAME_SECONDS[timeframe];
+  return barTimeSec + tfSec <= nowSec;
+}
 
 /**
  * US equities without a licensed real-time data source.
@@ -70,17 +90,20 @@ export function isSymbolHiddenInLiveMode(
 
 /**
  * Builds the PostgreSQL upsert statement for candle persistence:
- * - `provider_history` (complete bars from Binance/Biquote/TwelveData): overwrites stored
- *   OHLC/volume/data_source cleanly and marks `is_complete = TRUE` so corrupted rows can be repaired.
- * - `tick_aggregated` (partial candle built from live ticks, e.g. after a restart): inserts with
- *   `is_complete = FALSE`, merges only into existing incomplete rows, and NEVER overwrites a
- *   complete provider candle (`WHERE candles.is_complete = FALSE`).
+ * - `provider_closed` (closed bars from Binance/Biquote/TwelveData): overwrites stored
+ *   OHLC/volume/data_source cleanly and marks `is_complete = TRUE`.
+ * - `provider_forming` (still-forming current bar from provider): refreshes OHLC from
+ *   provider while keeping `is_complete = FALSE` so subsequent live ticks and the final
+ *   tick-built close update high/low/close/volume instead of freezing mid-bar.
+ * - `tick_aggregated` (partial candle built from live ticks, e.g. after a restart): inserts
+ *   with `is_complete = FALSE`, merges only into incomplete rows, and NEVER overwrites a
+ *   complete closed provider candle (`WHERE candles.is_complete = FALSE`).
  */
 export function buildPersistCandlesUpsertSql(
   valuesClause: string,
-  origin: CandlePersistOrigin
+  mode: CandleUpsertMode | CandlePersistOrigin
 ): string {
-  if (origin === 'provider_history') {
+  if (mode === 'provider_closed' || mode === 'provider_history') {
     return `INSERT INTO candles (symbol_id, timeframe, open_time, open, high, low, close, volume, data_source, is_complete)
          VALUES ${valuesClause}
          ON CONFLICT (symbol_id, timeframe, open_time) DO UPDATE SET
@@ -91,6 +114,19 @@ export function buildPersistCandlesUpsertSql(
            volume = EXCLUDED.volume,
            data_source = EXCLUDED.data_source,
            is_complete = TRUE`;
+  }
+
+  if (mode === 'provider_forming') {
+    return `INSERT INTO candles (symbol_id, timeframe, open_time, open, high, low, close, volume, data_source, is_complete)
+         VALUES ${valuesClause}
+         ON CONFLICT (symbol_id, timeframe, open_time) DO UPDATE SET
+           open = EXCLUDED.open,
+           high = EXCLUDED.high,
+           low = EXCLUDED.low,
+           close = EXCLUDED.close,
+           volume = EXCLUDED.volume,
+           data_source = EXCLUDED.data_source,
+           is_complete = FALSE`;
   }
 
   return `INSERT INTO candles (symbol_id, timeframe, open_time, open, high, low, close, volume, data_source, is_complete)
@@ -108,16 +144,16 @@ export function buildPersistCandlesUpsertSql(
 
 export type CandleQueryRunner = (sql: string, args?: unknown[]) => Promise<unknown>;
 
-export async function persistCandlesWithQuery(
+async function runPersistBatch(
   queryRunner: CandleQueryRunner,
   symbolId: number,
   timeframe: Timeframe,
   candles: CandleDto[],
   dataSource: string,
-  origin: CandlePersistOrigin
+  mode: CandleUpsertMode
 ): Promise<void> {
   if (candles.length === 0) return;
-  const isComplete = origin === 'provider_history';
+  const isComplete = mode === 'provider_closed';
   for (let i = 0; i < candles.length; i += 250) {
     const chunk = candles.slice(i, i + 250);
     const values: string[] = [];
@@ -140,8 +176,42 @@ export async function persistCandlesWithQuery(
         isComplete
       );
     }
-    const sql = buildPersistCandlesUpsertSql(values.join(', '), origin);
+    const sql = buildPersistCandlesUpsertSql(values.join(', '), mode);
     await queryRunner(sql, args);
+  }
+}
+
+export async function persistCandlesWithQuery(
+  queryRunner: CandleQueryRunner,
+  symbolId: number,
+  timeframe: Timeframe,
+  candles: CandleDto[],
+  dataSource: string,
+  origin: CandlePersistOrigin,
+  nowSec = Math.floor(Date.now() / 1000)
+): Promise<void> {
+  if (candles.length === 0) return;
+  if (origin === 'tick_aggregated') {
+    await runPersistBatch(queryRunner, symbolId, timeframe, candles, dataSource, 'tick_aggregated');
+    return;
+  }
+
+  // Split provider history into already-closed bars (is_complete = TRUE) and
+  // any still-forming current bar (is_complete = FALSE) so live ticks can finish it.
+  const closedBars: CandleDto[] = [];
+  const formingBars: CandleDto[] = [];
+  for (const c of candles) {
+    if (isCandleBarClosed(c.time, timeframe, nowSec)) {
+      closedBars.push(c);
+    } else {
+      formingBars.push(c);
+    }
+  }
+  if (closedBars.length > 0) {
+    await runPersistBatch(queryRunner, symbolId, timeframe, closedBars, dataSource, 'provider_closed');
+  }
+  if (formingBars.length > 0) {
+    await runPersistBatch(queryRunner, symbolId, timeframe, formingBars, dataSource, 'provider_forming');
   }
 }
 
