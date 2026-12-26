@@ -79,7 +79,7 @@ export const config = {
   })(),
   dbPoolMax: envInt('DB_POOL_MAX', 10),
 
-  jwtSecret: envStr('JWT_SECRET', 'dev-only-kestrel-express-secret-change-me-in-production'),
+  jwtSecret: envStr('JWT_SECRET', ''),
   jwtAccessTtlSec: envInt('JWT_ACCESS_TTL_SECONDS', 900),
   jwtRefreshTtlSec: envInt('JWT_REFRESH_TTL_SECONDS', 30 * 24 * 3600),
   googleClientId: envStr('GOOGLE_CLIENT_ID', ''),
@@ -142,6 +142,58 @@ export const config = {
 
   avatarStoragePath: envStr('AVATAR_STORAGE_PATH', './data/avatars'),
 };
+
+export const MIN_JWT_SECRET_LENGTH = 32;
+
+const DEFAULT_OR_PLACEHOLDER_SECRET_PATTERNS = [
+  /^dev-only-/i,
+  /^change[-_ ]?me/i,
+  /^your[-_ ]?(strong[-_ ]?)?(jwt[-_ ]?)?secret/i,
+  /^placeholder/i,
+  /^example/i,
+  /^default/i,
+  /^secret$/i,
+  /<[^>]+>/,
+];
+
+/**
+ * Validates JWT_SECRET for startup enforcement (persistent server and Vercel serverless).
+ * Rejects missing, default/placeholder, low-entropy repeated-character, or < 32-char secrets.
+ */
+export function validateJwtSecret(secret: string | undefined | null): {
+  valid: boolean;
+  reason?: string;
+} {
+  const trimmed = typeof secret === 'string' ? secret.trim() : '';
+  if (!trimmed) {
+    return { valid: false, reason: 'JWT_SECRET is missing. Set a strong random secret (at least 32 characters).' };
+  }
+  for (const pat of DEFAULT_OR_PLACEHOLDER_SECRET_PATTERNS) {
+    if (pat.test(trimmed)) {
+      return { valid: false, reason: 'JWT_SECRET is using a default or placeholder value. Replace it with a strong random secret.' };
+    }
+  }
+  if (trimmed.length < MIN_JWT_SECRET_LENGTH) {
+    return {
+      valid: false,
+      reason: `JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long (received ${trimmed.length}).`,
+    };
+  }
+  if (new Set(trimmed).size < 4) {
+    return {
+      valid: false,
+      reason: 'JWT_SECRET has insufficient entropy (repeated characters). Use a cryptographically random value.',
+    };
+  }
+  return { valid: true };
+}
+
+export function assertValidJwtSecret(secret: string = config.jwtSecret): void {
+  const result = validateJwtSecret(secret);
+  if (!result.valid) {
+    throw new Error(`[kestrel-security] Startup refused: ${result.reason}`);
+  }
+}
 
 export function maxHistoryBarsForPlan(planTier?: string | null): number {
   return (planTier || 'FREE').toUpperCase() === 'PRO'

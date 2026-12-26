@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { config } from '../config.js';
+import { assertValidJwtSecret, config } from '../config.js';
 import { HttpError } from './errorHandler.js';
 
 export interface AuthPrincipal {
@@ -19,6 +19,7 @@ declare global {
 }
 
 export function signAccessToken(principal: AuthPrincipal): string {
+  assertValidJwtSecret();
   return jwt.sign(
     {
       sub: principal.userId,
@@ -32,6 +33,7 @@ export function signAccessToken(principal: AuthPrincipal): string {
 }
 
 export function verifyAccessToken(token: string): AuthPrincipal {
+  assertValidJwtSecret();
   const decoded = jwt.verify(token, config.jwtSecret) as jwt.JwtPayload;
   if (!decoded || typeof decoded.sub !== 'string') {
     throw new HttpError(401, 'UNAUTHORIZED', 'Invalid access token');

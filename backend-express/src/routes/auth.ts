@@ -12,6 +12,90 @@ import { escapeHtml, sendEmailWithRetry } from '../services/emailService.js';
 
 export const authRouter = Router();
 
+export const AUTH_RATE_LIMITS = {
+  register: { keyPrefix: 'auth-reg', maxRequests: 15, windowMs: 60_000 },
+  registrationVerify: { keyPrefix: 'auth-verify', maxRequests: 10, windowMs: 60_000 },
+  registrationResend: { keyPrefix: 'auth-resend', maxRequests: 6, windowMs: 60_000 },
+  changeEmail: { keyPrefix: 'auth-change-email', maxRequests: 5, windowMs: 60_000 },
+  login: { keyPrefix: 'auth-login', maxRequests: 20, windowMs: 60_000 },
+  emailCodeSend: { keyPrefix: 'auth-email-code', maxRequests: 8, windowMs: 60_000 },
+  emailCodeVerify: { keyPrefix: 'auth-email-code-verify', maxRequests: 10, windowMs: 60_000 },
+  forgotPassword: { keyPrefix: 'auth-forgot', maxRequests: 6, windowMs: 60_000 },
+  resetPassword: { keyPrefix: 'auth-reset-password', maxRequests: 8, windowMs: 60_000 },
+  google: { keyPrefix: 'auth-google', maxRequests: 20, windowMs: 60_000 },
+  // Generous per-IP limit for users behind shared office / mobile carrier NAT IPs
+  refresh: { keyPrefix: 'auth-refresh', maxRequests: 120, windowMs: 60_000 },
+} as const;
+
+export interface GoogleTokenInfoPayload {
+  email?: string;
+  email_verified?: string | boolean;
+  name?: string;
+  aud?: string;
+}
+
+/**
+ * Strictly validates Google ID token claims:
+ * - Requires GOOGLE_CLIENT_ID to be configured (503 if not).
+ * - Always enforces payload.aud === configuredClientId.
+ * - Always requires email_verified === true / 'true'.
+ */
+export function validateGoogleTokenClaims(
+  payload: GoogleTokenInfoPayload,
+  configuredClientId: string
+): { email: string; name?: string } {
+  const clientId = (configuredClientId || '').trim();
+  if (!clientId) {
+    throw new HttpError(
+      503,
+      'GOOGLE_AUTH_NOT_CONFIGURED',
+      'Google sign-in is not configured (GOOGLE_CLIENT_ID is required)'
+    );
+  }
+  if (!payload.email || !payload.email.trim()) {
+    throw new HttpError(401, 'GOOGLE_TOKEN_INVALID', 'Google token missing email');
+  }
+  if (!payload.aud || payload.aud.trim() !== clientId) {
+    throw new HttpError(401, 'GOOGLE_AUDIENCE_MISMATCH', 'Google token audience mismatch');
+  }
+  const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  if (!emailVerified) {
+    throw new HttpError(401, 'GOOGLE_EMAIL_UNVERIFIED', 'Google account email must be verified');
+  }
+  return {
+    email: payload.email.trim().toLowerCase(),
+    name: payload.name,
+  };
+}
+
+export type AuthQueryRunner = <T extends Record<string, unknown> = Record<string, unknown>>(
+  sql: string,
+  args?: unknown[]
+) => Promise<{ rows: T[]; rowCount?: number | null }>;
+
+/**
+ * Updates the user's password hash and revokes every active refresh token for that user.
+ */
+export async function resetUserPasswordAndRevokeRefreshTokens(
+  queryRunner: AuthQueryRunner,
+  email: string,
+  newPasswordHash: string
+): Promise<{ userId: string }> {
+  const updated = await queryRunner<{ id: string }>(
+    'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE email = $2 RETURNING id',
+    [newPasswordHash, email]
+  );
+  const userId = updated.rows[0]?.id;
+  if (!userId) {
+    throw new HttpError(404, 'USER_NOT_FOUND', 'User not found');
+  }
+  await queryRunner(
+    'UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND revoked = FALSE',
+    [userId]
+  );
+  return { userId };
+}
+
 interface DbUserRow {
   id: string;
   email: string;
@@ -139,7 +223,7 @@ const registerSchema = z.object({
 
 authRouter.post(
   '/register',
-  rateLimit({ keyPrefix: 'auth-reg', maxRequests: 15, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.register),
   asyncHandler(async (req, res) => {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -194,7 +278,7 @@ authRouter.post(
 
 authRouter.post(
   '/registration/verify',
-  rateLimit({ keyPrefix: 'auth-verify', maxRequests: 20, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.registrationVerify),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const code = String(req.body?.code || '').trim();
@@ -212,7 +296,7 @@ authRouter.post(
 
 authRouter.post(
   '/registration/resend',
-  rateLimit({ keyPrefix: 'auth-resend', maxRequests: 6, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.registrationResend),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) throw new HttpError(400, 'VALIDATION_ERROR', 'Email is required');
@@ -229,6 +313,7 @@ authRouter.post(
 
 authRouter.post(
   '/registration/change-email',
+  rateLimit(AUTH_RATE_LIMITS.changeEmail),
   asyncHandler(async (req, res) => {
     const currentEmail = String(req.body?.currentEmail || '').trim().toLowerCase();
     const newEmail = String(req.body?.newEmail || '').trim().toLowerCase();
@@ -252,7 +337,7 @@ authRouter.post(
 
 authRouter.post(
   '/login',
-  rateLimit({ keyPrefix: 'auth-login', maxRequests: 20, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.login),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -277,7 +362,7 @@ authRouter.post(
 
 authRouter.post(
   '/email-code/send',
-  rateLimit({ keyPrefix: 'auth-email-code', maxRequests: 8, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.emailCodeSend),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) throw new HttpError(400, 'VALIDATION_ERROR', 'Email is required');
@@ -297,6 +382,7 @@ authRouter.post(
 
 authRouter.post(
   '/email-code/verify',
+  rateLimit(AUTH_RATE_LIMITS.emailCodeVerify),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const code = String(req.body?.code || '').trim();
@@ -310,7 +396,7 @@ authRouter.post(
 
 authRouter.post(
   '/forgot-password',
-  rateLimit({ keyPrefix: 'auth-forgot', maxRequests: 6, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.forgotPassword),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) throw new HttpError(400, 'VALIDATION_ERROR', 'Email is required');
@@ -330,6 +416,7 @@ authRouter.post(
 
 authRouter.post(
   '/reset-password',
+  rateLimit(AUTH_RATE_LIMITS.resetPassword),
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const code = String(req.body?.code || '').trim();
@@ -343,18 +430,27 @@ authRouter.post(
     }
     await verifyOtpOrThrow(email, 'PASSWORD_RESET', code);
     const hash = await bcrypt.hash(newPassword, 10);
-    await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE email = $2', [
-      hash,
+    await resetUserPasswordAndRevokeRefreshTokens(
+      <T extends Record<string, unknown>>(sql: string, args?: unknown[]) => query<T>(sql, args),
       email,
-    ]);
+      hash
+    );
     res.json({ reset: true, message: 'Password updated successfully.' });
   })
 );
 
 authRouter.post(
   '/google',
-  rateLimit({ keyPrefix: 'auth-google', maxRequests: 20, windowMs: 60_000 }),
+  rateLimit(AUTH_RATE_LIMITS.google),
   asyncHandler(async (req, res) => {
+    if (!config.googleClientId || !config.googleClientId.trim()) {
+      throw new HttpError(
+        503,
+        'GOOGLE_AUTH_NOT_CONFIGURED',
+        'Google sign-in is not configured (GOOGLE_CLIENT_ID is required)'
+      );
+    }
+
     const idToken = String(req.body?.idToken || '').trim();
     if (!idToken) throw new HttpError(400, 'VALIDATION_ERROR', 'Missing Google idToken');
 
@@ -364,20 +460,9 @@ authRouter.post(
     if (!verifyRes.ok) {
       throw new HttpError(401, 'GOOGLE_TOKEN_INVALID', 'Invalid Google ID token');
     }
-    const payload = (await verifyRes.json()) as {
-      email?: string;
-      email_verified?: string | boolean;
-      name?: string;
-      aud?: string;
-    };
-    if (!payload.email) {
-      throw new HttpError(401, 'GOOGLE_TOKEN_INVALID', 'Google token missing email');
-    }
-    if (config.googleClientId && payload.aud && payload.aud !== config.googleClientId) {
-      throw new HttpError(401, 'GOOGLE_AUDIENCE_MISMATCH', 'Google token audience mismatch');
-    }
+    const payload = (await verifyRes.json()) as GoogleTokenInfoPayload;
+    const { email, name } = validateGoogleTokenClaims(payload, config.googleClientId);
 
-    const email = payload.email.toLowerCase();
     let userRes = await query<DbUserRow>('SELECT * FROM users WHERE email = $1', [email]);
     let user = userRes.rows[0];
     if (!user) {
@@ -386,7 +471,7 @@ authRouter.post(
         `INSERT INTO users (email, password_hash, full_name, role_title, role, enabled, email_verified, account_status, plan_tier)
          VALUES ($1, $2, $3, 'Trader', 'USER', TRUE, TRUE, 'ACTIVE', 'FREE')
          RETURNING *`,
-        [email, randomPassHash, payload.name || email.split('@')[0]]
+        [email, randomPassHash, name || email.split('@')[0]]
       );
       user = inserted.rows[0];
       await query('INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [user.id]);
@@ -401,6 +486,7 @@ authRouter.post(
 
 authRouter.post(
   '/refresh',
+  rateLimit(AUTH_RATE_LIMITS.refresh),
   asyncHandler(async (req, res) => {
     const refreshToken = String(req.body?.refreshToken || '').trim();
     if (!refreshToken) throw new HttpError(400, 'VALIDATION_ERROR', 'Missing refreshToken');

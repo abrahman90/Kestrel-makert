@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { config } from './config.js';
+import { assertValidJwtSecret, config } from './config.js';
 import { createApp } from './app.js';
 import { pool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
@@ -18,11 +18,8 @@ process.on('uncaughtException', (err) => {
 });
 
 async function bootstrap() {
-  if (config.isProd && config.jwtSecret.startsWith('dev-only-')) {
-    console.warn(
-      '[kestrel-express] WARNING: JWT_SECRET is using the default dev secret in production! Set a strong random JWT_SECRET env var.'
-    );
-  }
+  // Refuse to start if JWT_SECRET is missing, default, or < 32 chars
+  assertValidJwtSecret();
 
   console.log('[kestrel-express] Running PostgreSQL migrations...');
   await runMigrations();

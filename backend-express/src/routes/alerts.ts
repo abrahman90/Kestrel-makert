@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { config } from '../config.js';
 import { query } from '../db/pool.js';
@@ -315,16 +316,41 @@ notificationsRouter.get(
   })
 );
 
+/**
+ * Strictly requires CRON_SECRET to be configured and matched via constant-time comparison.
+ */
+export function assertValidCronSecret(
+  configuredSecret: string | undefined | null,
+  authHeader: string,
+  querySecret: string
+): void {
+  const expected = (configuredSecret || '').trim();
+  if (!expected) {
+    throw new HttpError(
+      503,
+      'CRON_NOT_CONFIGURED',
+      'CRON_SECRET is required and not configured on this server'
+    );
+  }
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const candidate = bearer || querySecret.trim();
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const candidateBuf = Buffer.from(candidate, 'utf8');
+  if (
+    candidateBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(candidateBuf, expectedBuf)
+  ) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'Invalid or missing cron secret');
+  }
+}
+
 // Server-side scheduled alert evaluation endpoint (keeps alerts firing even when all browsers are closed)
 const handleEvaluateAlertsCron = asyncHandler(async (req, res) => {
-  if (config.cronSecret) {
-    const authHeader = req.header('authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const querySecret = typeof req.query.secret === 'string' ? req.query.secret.trim() : '';
-    if (bearer !== config.cronSecret && querySecret !== config.cronSecret) {
-      throw new HttpError(401, 'UNAUTHORIZED', 'Invalid cron secret');
-    }
-  }
+  assertValidCronSecret(
+    config.cronSecret,
+    req.header('authorization') || '',
+    typeof req.query.secret === 'string' ? req.query.secret : ''
+  );
   const summary = await alertEngine.evaluateAllActiveAlertsNow();
   res.json({
     ok: true,

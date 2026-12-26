@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import { config } from './config.js';
+import { assertValidJwtSecret, config } from './config.js';
 import { checkDbHealth } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -32,6 +32,8 @@ function sanitizeErrorMessage(err: unknown): string {
 }
 
 async function ensureServerlessReady(): Promise<void> {
+  // Always enforce JWT_SECRET on serverless cold starts
+  assertValidJwtSecret();
   if (!serverlessInitPromise) {
     serverlessInitPromise = (async () => {
       await runMigrations();
@@ -73,6 +75,9 @@ function isCorsOriginAllowed(rawOrigin: string): boolean {
 }
 
 export function createApp() {
+  // Refuse to create/boot the Express app (including Vercel serverless) with an invalid JWT_SECRET
+  assertValidJwtSecret();
+
   const app = express();
   app.set('trust proxy', 1);
 
