@@ -352,11 +352,13 @@ const handleEvaluateAlertsCron = asyncHandler(async (req, res) => {
     typeof req.query.secret === 'string' ? req.query.secret : ''
   );
   const summary = await alertEngine.evaluateAllActiveAlertsNow();
+  const emailRetries = await alertEngine.runEmailRetryPass();
   res.json({
     ok: true,
     smtpConfigured: isSmtpConfigured(),
     evaluatedAt: new Date().toISOString(),
     ...summary,
+    emailRetries,
   });
 });
 

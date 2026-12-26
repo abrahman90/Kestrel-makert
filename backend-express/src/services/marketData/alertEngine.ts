@@ -448,12 +448,18 @@ class AlertEvaluationEngine {
     }
   }
 
-  getHealthStatus(): {
+  getHealthStatus(nowMs = Date.now()): {
     lastAlertCheckAt: string | null;
+    lastAlertCheckAgeSeconds: number | null;
     lastRestartCatchUpAt: string | null;
   } {
+    const lastMs = this.lastAlertCheckAtIso ? Date.parse(this.lastAlertCheckAtIso) : NaN;
+    const ageSeconds = Number.isFinite(lastMs)
+      ? Math.max(0, Math.floor((nowMs - lastMs) / 1000))
+      : null;
     return {
       lastAlertCheckAt: this.lastAlertCheckAtIso,
+      lastAlertCheckAgeSeconds: ageSeconds,
       lastRestartCatchUpAt: this.lastRestartCatchUpAtIso,
     };
   }
@@ -689,6 +695,7 @@ class AlertEvaluationEngine {
       return 0;
     }
     this.userEvalLastAt.set(userId, now);
+    this.lastAlertCheckAtIso = new Date(now).toISOString();
 
     const res = await query<ActiveAlertRow>(
       `SELECT id, user_id, symbol, condition, target_price, notification_method, last_price, version, expires_at

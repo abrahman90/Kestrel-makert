@@ -8,13 +8,14 @@ import { alertEngine } from './services/marketData/alertEngine.js';
 import { seedInitialNewsAndCalendar, syncFinnhubNewsIfConfigured } from './routes/news.js';
 import { pruneOldChartAnalytics } from './services/chartAnalyticsService.js';
 import { marketWsHub } from './services/wsHub.js';
+import { errorTracker } from './services/errorTracker.js';
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[kestrel-express] Unhandled promise rejection:', reason);
+  errorTracker.capture(reason, { source: 'process.unhandledRejection' });
 });
 
 process.on('uncaughtException', (err) => {
-  console.error('[kestrel-express] Uncaught exception:', err);
+  errorTracker.capture(err, { source: 'process.uncaughtException' });
 });
 
 async function bootstrap() {

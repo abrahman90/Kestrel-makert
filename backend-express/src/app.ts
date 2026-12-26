@@ -21,6 +21,7 @@ import { screenerRouter } from './routes/screener.js';
 import { adminRouter } from './routes/admin.js';
 import { marketDataEngine } from './services/marketData/ohlcEngine.js';
 import { marketWsHub } from './services/wsHub.js';
+import { errorTracker } from './services/errorTracker.js';
 
 let serverlessInitPromise: Promise<void> | null = null;
 let serverlessInitialized = false;
@@ -132,20 +133,35 @@ export function createApp() {
     });
   });
 
-  // Lightweight health endpoint for Vercel / Render / Railway / Fly.io
+  // Health endpoint for uptime monitors (UptimeRobot, Better Stack, Render, Railway, Vercel)
   app.get('/health', async (_req, res) => {
     if (process.env.VERCEL === '1' && !serverlessInitialized) {
       await ensureServerlessReady().catch(() => {});
     }
+    const dbStartMs = Date.now();
     const dbOk = await checkDbHealth();
+    const dbLatencyMs = Date.now() - dbStartMs;
     const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const lastRealTickByProvider = marketDataEngine.getLastRealTickByProvider();
+    const alertHealth = alertEngine.getHealthStatus();
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'UP' : 'DEGRADED',
       service: 'kestrel-backend-express',
       db: dbOk ? 'UP' : 'DOWN',
+      dbLatencyMs,
       dbConfigured: config.hasExternalDatabaseUrl,
       migrated: process.env.VERCEL === '1' ? serverlessInitialized : true,
       initError: lastServerlessInitError,
+      providers: {
+        mode: config.marketData.mode,
+        lastRealTickByProvider,
+      },
+      alerts: {
+        lastAlertCheckAt: alertHealth.lastAlertCheckAt,
+        lastAlertCheckAgeSeconds: alertHealth.lastAlertCheckAgeSeconds,
+        lastRestartCatchUpAt: alertHealth.lastRestartCatchUpAt,
+      },
+      errorTracking: errorTracker.getSummary(),
       wsConnections: marketWsHub.activeConnectionCount(),
       memoryRssMb: memMb,
       uptimeSeconds: Math.round(process.uptime()),

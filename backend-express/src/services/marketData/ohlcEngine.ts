@@ -746,6 +746,26 @@ class MarketDataEngine {
     return out;
   }
 
+  /**
+   * Returns the last real (non-simulated in live mode) tick timestamp & age per provider
+   * for `/health` observability.
+   */
+  getLastRealTickByProvider(
+    nowSec = Math.floor(Date.now() / 1000)
+  ): Record<string, { lastTickAt: string; ageSeconds: number }> {
+    const out: Record<string, { lastTickAt: string; ageSeconds: number }> = {};
+    const liveMode = config.marketData.mode !== 'simulated';
+    for (const [prov, tsSec] of this.lastTickByProvider.entries()) {
+      if (liveMode && prov.toLowerCase() === 'simulated') continue;
+      if (!Number.isFinite(tsSec) || tsSec <= 0) continue;
+      out[prov] = {
+        lastTickAt: new Date(tsSec * 1000).toISOString(),
+        ageSeconds: Math.max(0, nowSec - tsSec),
+      };
+    }
+    return out;
+  }
+
   clearCaches(): void {
     this.latestWindowCache.clear();
   }
