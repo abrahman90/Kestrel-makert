@@ -98,12 +98,17 @@ export function OverviewScreen() {
       ? instruments
       : instruments.filter((i) => i.category === globalCategory);
 
-  const gainers = [...scoped].sort((a, b) => b.changePercent - a.changePercent).slice(0, 5);
-  const losers = [...scoped].sort((a, b) => a.changePercent - b.changePercent).slice(0, 5);
-  const trending = [...scoped].sort((a, b) => b.volume24h - a.volume24h).slice(0, 6);
+  const pricedScoped = scoped.filter(
+    (i) => typeof i.changePercent === 'number' && Number.isFinite(i.changePercent)
+  );
+  const gainers = [...pricedScoped].sort((a, b) => b.changePercent - a.changePercent).slice(0, 5);
+  const losers = [...pricedScoped].sort((a, b) => a.changePercent - b.changePercent).slice(0, 5);
+  const trending = [...scoped]
+    .sort((a, b) => (Number.isFinite(b.volume24h) ? b.volume24h : 0) - (Number.isFinite(a.volume24h) ? a.volume24h : 0))
+    .slice(0, 6);
 
-  const advancers = scoped.filter((i) => i.changePercent >= 0).length;
-  const decliners = scoped.length - advancers;
+  const advancers = pricedScoped.filter((i) => i.changePercent >= 0).length;
+  const decliners = pricedScoped.length - advancers;
   const openMarketCount = scoped.filter((i) => i.status !== 'Closed').length;
   const closedMarketCount = scoped.length - openMarketCount;
 

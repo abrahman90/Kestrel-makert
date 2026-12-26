@@ -1878,27 +1878,49 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       buyPriceRef.current.textContent = formatPrice(askVal, dec);
     }
     if (spreadBadgeRef.current) {
-      const diff = Math.max(0, askVal - bidVal);
+      const diff =
+        typeof askVal === 'number' &&
+        Number.isFinite(askVal) &&
+        typeof bidVal === 'number' &&
+        Number.isFinite(bidVal)
+          ? Math.max(0, askVal - bidVal)
+          : 0;
       if (diff > 0) {
         const pipFactor = dec >= 4 ? Math.pow(10, dec - 1) : Math.pow(10, dec);
         const pips = diff * pipFactor;
         spreadBadgeRef.current.textContent =
           dec >= 3 ? `${pips.toFixed(1)} pips` : formatPrice(diff, dec);
       } else {
-        spreadBadgeRef.current.textContent = instrument.spread;
+        spreadBadgeRef.current.textContent = instrument.spread || '—';
       }
     }
     if (ohlcDayChangeRef.current) {
+      const hasAnchor =
+        typeof anchorClose === 'number' && Number.isFinite(anchorClose) && anchorClose > 0;
+      const hasPrevClose =
+        typeof instrument.prevClose === 'number' &&
+        Number.isFinite(instrument.prevClose) &&
+        instrument.prevClose > 0;
       const dayDelta =
-        instrument.prevClose > 0 ? anchorClose - instrument.prevClose : instrument.change;
+        hasAnchor && hasPrevClose ? anchorClose - instrument.prevClose : instrument.change;
       const dayPct =
-        instrument.prevClose > 0
+        hasAnchor && hasPrevClose && typeof dayDelta === 'number' && Number.isFinite(dayDelta)
           ? (dayDelta / instrument.prevClose) * 100
           : instrument.changePercent;
-      ohlcDayChangeRef.current.textContent = `Day ${dayDelta >= 0 ? '+' : ''}${dayDelta.toFixed(dec)} (${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%)`;
-      ohlcDayChangeRef.current.className = `hidden sm:inline ${
-        dayDelta >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-      }`;
+      if (
+        typeof dayDelta === 'number' &&
+        Number.isFinite(dayDelta) &&
+        typeof dayPct === 'number' &&
+        Number.isFinite(dayPct)
+      ) {
+        ohlcDayChangeRef.current.textContent = `Day ${dayDelta >= 0 ? '+' : ''}${dayDelta.toFixed(dec)} (${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(2)}%)`;
+        ohlcDayChangeRef.current.className = `hidden sm:inline ${
+          dayDelta >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
+        }`;
+      } else {
+        ohlcDayChangeRef.current.textContent = 'Day —';
+        ohlcDayChangeRef.current.className = 'hidden sm:inline text-[var(--text-muted)]';
+      }
     }
   };
 
@@ -2119,7 +2141,12 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
       instrument.price;
 
     const formatYAxisPrice = (val: number) => {
-      if (visualSettings.percentScale && percentBasePrice > 0) {
+      if (
+        visualSettings.percentScale &&
+        typeof percentBasePrice === 'number' &&
+        Number.isFinite(percentBasePrice) &&
+        percentBasePrice > 0
+      ) {
         const pct = ((val - percentBasePrice) / percentBasePrice) * 100;
         return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
       }
@@ -6922,7 +6949,7 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                 {statusLastDayChange && (
                   <span
                     ref={ohlcDayChangeRef}
-                    className={`hidden sm:inline ${instrument.change >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}`}
+                    className={`hidden sm:inline ${(instrument.change ?? 0) >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}`}
                   />
                 )}
                 {compareInstrument && (
@@ -7809,13 +7836,28 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
               const latestNews = activeTimelineNewsMarker.items;
               const safeIdx = Math.max(0, Math.min(Math.max(0, latestNews.length - 1), newsSlideIdx));
               const currentNews = latestNews[safeIdx];
+              const hasLivePrice =
+                typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
+              const hasPrevClose =
+                typeof instrument.prevClose === 'number' &&
+                Number.isFinite(instrument.prevClose) &&
+                instrument.prevClose > 0;
               const dayDelta =
-                instrument.prevClose > 0 ? livePrice - instrument.prevClose : instrument.change;
+                hasLivePrice && hasPrevClose
+                  ? livePrice - instrument.prevClose
+                  : instrument.change;
               const dayPct =
-                instrument.prevClose > 0
+                hasLivePrice &&
+                hasPrevClose &&
+                typeof dayDelta === 'number' &&
+                Number.isFinite(dayDelta)
                   ? (dayDelta / instrument.prevClose) * 100
                   : instrument.changePercent;
-              const isPos = dayDelta >= 0;
+              const hasDayPct = typeof dayPct === 'number' && Number.isFinite(dayPct);
+              const isPos =
+                typeof dayDelta === 'number' && Number.isFinite(dayDelta)
+                  ? dayDelta >= 0
+                  : (dayPct ?? 0) >= 0;
 
               return (
                 <div
@@ -7876,11 +7918,14 @@ export const TradingChartCanvas = React.memo(function TradingChartCanvas({
                       </div>
                       <div
                         className={`text-[10.5px] font-mono font-semibold ${
-                          isPos ? 'text-[#089981]' : 'text-[#F23645]'
+                          !hasDayPct
+                            ? 'text-[#94A3B8]'
+                            : isPos
+                            ? 'text-[#089981]'
+                            : 'text-[#F23645]'
                         }`}
                       >
-                        {isPos ? '+' : ''}
-                        {dayPct.toFixed(2)}%
+                        {hasDayPct ? `${isPos ? '+' : ''}${dayPct.toFixed(2)}%` : '—'}
                       </div>
                     </div>
                   </div>
