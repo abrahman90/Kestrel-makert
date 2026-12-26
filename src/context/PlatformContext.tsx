@@ -39,6 +39,11 @@ import { chartTelemetry } from '../utils/chartTelemetry';
 import { ActivePineScript } from '../utils/pineScriptEngine';
 import { showDesktopAlertNotification } from '../utils/desktopNotification';
 import {
+  computeFallbackPollDelayMs,
+  computeWsReconnectDelayMs,
+  isLikelyServerlessWsUrl,
+} from '../utils/networkBackoff';
+import {
   applyTickBatchToInstruments,
   computeActiveCandleSubscriptionDiff,
   PlatformTickBatcher,
@@ -743,6 +748,31 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
     let attempt = 0;
+    let everOpened = false;
+    let serverlessWsDisabled = false;
+
+    const scheduleReconnect = () => {
+      if (disposed || serverlessWsDisabled) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        return; // resume cleanly on visibilitychange when user returns
+      }
+      // If a host has never accepted a WS upgrade after 3 tries, stop hammering it
+      if (!everOpened && attempt >= 3) {
+        serverlessWsDisabled = true;
+        return;
+      }
+      const delayMs = computeWsReconnectDelayMs(attempt, {
+        baseDelayMs: 2_000,
+        maxDelayMs: 60_000,
+      });
+      attempt += 1;
+      chartTelemetry.recordError('ws_reconnect');
+      reconnectTimer = window.setTimeout(connect, delayMs);
+    };
 
     const buildTickSubscriptionList = (): string[] => {
       const allSymbols = instrumentsRef.current.map((i) => i.symbol);
@@ -811,15 +841,25 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     tickBatcherRef.current = tickBatcher;
 
     const connect = async () => {
-      if (disposed) return;
+      if (disposed || serverlessWsDisabled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const { wsUrl } = await kestrelApi.issueWsTicket();
         if (disposed) return;
+
+        // Vercel Serverless does not support persistent WebSocket upgrades; skip doomed
+        // handshakes cleanly and let smart REST fallback polling handle updates without console spam.
+        if (isLikelyServerlessWsUrl(wsUrl)) {
+          serverlessWsDisabled = true;
+          setWsConnected(false);
+          return;
+        }
 
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
+          everOpened = true;
           attempt = 0;
           setWsConnected(true);
           const tickSymbols = buildTickSubscriptionList();
@@ -984,25 +1024,40 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             setAuthUser(null);
             return;
           }
-          const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt, 5)));
-          attempt++;
-          chartTelemetry.recordError('ws_reconnect');
-          reconnectTimer = window.setTimeout(connect, delayMs);
+          scheduleReconnect();
         };
       } catch {
-        if (!disposed) {
-          const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(attempt, 5)));
-          attempt++;
-          chartTelemetry.recordError('ws_reconnect');
-          reconnectTimer = window.setTimeout(connect, delayMs);
-        }
+        scheduleReconnect();
       }
     };
+
+    const handleVisibilityOrOnline = () => {
+      if (disposed || serverlessWsDisabled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const cur = wsRef.current;
+      if (!cur || (cur.readyState !== WebSocket.OPEN && cur.readyState !== WebSocket.CONNECTING)) {
+        attempt = 0;
+        void connect();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleVisibilityOrOnline);
+    }
 
     connect();
 
     return () => {
       disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleVisibilityOrOnline);
+      }
       tickBatcher.dispose();
       tickBatcherRef.current = null;
       activeServerCandleSubsRef.current.clear();
@@ -1391,17 +1446,22 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authUser, activeScreen, wsConnected]);
 
-  // Real-time live-feed fallback when backend WebSocket is unavailable (e.g. Vercel Serverless):
-  // 1) Direct browser Binance public WS for Crypto (sub-100ms live trades + exact 24h % change)
-  // 2) 1s targeted /quotes poll for the active chart symbol (tickType='TRADE' so forming candles update live!)
-  // 3) 4s /symbols refresh for all watchlist instruments
+  // Fallback polling & direct crypto WS when backend WebSocket is unavailable (e.g. Vercel Serverless):
+  // - Direct Binance public WS uses bounded exponential backoff and stops after repeated blind failures.
+  // - Active symbol REST poll: 5s visible cadence (was 450ms), paused in hidden tabs, exponential backoff on errors.
+  // - Watchlist REST poll: 20s visible cadence (was 4s), paused in hidden tabs, exponential backoff on errors.
   useEffect(() => {
     if (!authUser || wsConnected) return;
     let disposed = false;
     let activePollInFlight = false;
     let allPollInFlight = false;
+    let activeConsecutiveErrors = 0;
+    let watchlistConsecutiveErrors = 0;
     let binanceWs: WebSocket | null = null;
     let binanceReconnectTimer: number | null = null;
+    let binanceAttempt = 0;
+    let binanceEverOpened = false;
+    let binanceDisabled = false;
     const directBinanceLastMs = new Map<string, number>();
 
     const BINANCE_PAIR_MAP: Record<string, string> = {
@@ -1437,7 +1497,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
 
     const connectDirectBinanceWs = () => {
-      if (disposed || typeof WebSocket === 'undefined') return;
+      if (disposed || binanceDisabled || typeof WebSocket === 'undefined') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const streams = Object.keys(BINANCE_PAIR_MAP)
         .flatMap((s) => {
           const lower = s.toLowerCase();
@@ -1447,6 +1508,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       try {
         const ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${streams}`);
         binanceWs = ws;
+        ws.onopen = () => {
+          binanceEverOpened = true;
+          binanceAttempt = 0;
+        };
         ws.onmessage = (evt) => {
           if (disposed) return;
           try {
@@ -1538,8 +1603,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           }
         };
         ws.onclose = () => {
-          if (disposed) return;
-          binanceReconnectTimer = window.setTimeout(connectDirectBinanceWs, 4_000);
+          if (disposed || binanceDisabled) return;
+          if (!binanceEverOpened && binanceAttempt >= 2) {
+            // Network/ISP is blocking stream.binance.com:9443; stop retrying silently and rely on REST
+            binanceDisabled = true;
+            return;
+          }
+          const delayMs = computeWsReconnectDelayMs(binanceAttempt, {
+            baseDelayMs: 4_000,
+            maxDelayMs: 60_000,
+          });
+          binanceAttempt += 1;
+          binanceReconnectTimer = window.setTimeout(connectDirectBinanceWs, delayMs);
         };
         ws.onerror = () => {
           try {
@@ -1549,37 +1624,53 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           }
         };
       } catch {
-        // non-fatal if browser blocks external WS; REST 1s poll still covers it
+        binanceDisabled = true;
       }
     };
 
     connectDirectBinanceWs();
 
     let activeLoopTimer: number | null = null;
+    let watchlistLoopTimer: number | null = null;
 
-    const scheduleNextActivePoll = (delayMs: number) => {
+    const scheduleNextActivePoll = () => {
       if (disposed) return;
       if (activeLoopTimer !== null) {
         window.clearTimeout(activeLoopTimer);
+        activeLoopTimer = null;
       }
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const delayMs = computeFallbackPollDelayMs('activeQuote', activeConsecutiveErrors, hidden);
+      if (delayMs === null) return; // paused while tab is hidden
       activeLoopTimer = window.setTimeout(pollActiveQuote, delayMs);
+    };
+
+    const scheduleNextWatchlistPoll = () => {
+      if (disposed) return;
+      if (watchlistLoopTimer !== null) {
+        window.clearTimeout(watchlistLoopTimer);
+        watchlistLoopTimer = null;
+      }
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const delayMs = computeFallbackPollDelayMs('watchlist', watchlistConsecutiveErrors, hidden);
+      if (delayMs === null) return; // paused while tab is hidden
+      watchlistLoopTimer = window.setTimeout(pollAllWatchlist, delayMs);
     };
 
     const pollActiveQuote = () => {
       if (disposed || activePollInFlight) return;
       if (typeof document !== 'undefined' && document.hidden) {
-        scheduleNextActivePoll(1_500);
-        return;
+        return; // completely paused while hidden
       }
       const activeSym = selectedSymbolRef.current;
       if (!activeSym) {
-        scheduleNextActivePoll(500);
+        scheduleNextActivePoll();
         return;
       }
-      // Skip redundant REST poll for crypto when direct Binance WS is actively streaming (<3s old)
+      // Skip redundant REST poll for crypto when direct Binance WS is actively streaming (<5s old)
       const lastDirect = directBinanceLastMs.get(activeSym) ?? 0;
-      if (Date.now() - lastDirect < 3_000) {
-        scheduleNextActivePoll(1_000);
+      if (Date.now() - lastDirect < 5_000) {
+        scheduleNextActivePoll();
         return;
       }
 
@@ -1587,6 +1678,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       kestrelApi
         .getQuotes([activeSym])
         .then((quotes) => {
+          activeConsecutiveErrors = 0;
           if (disposed || quotes.length === 0) return;
           const nowSec = Math.floor(Date.now() / 1000);
           // Preserve real backend lastUpdatedAt, quoteAgeSeconds, and STALE/CLOSED/NO_DATA state
@@ -1602,26 +1694,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             return next;
           });
         })
-        .catch(() => {})
+        .catch(() => {
+          activeConsecutiveErrors = Math.min(activeConsecutiveErrors + 1, 10);
+        })
         .finally(() => {
           activePollInFlight = false;
-          scheduleNextActivePoll(450);
+          scheduleNextActivePoll();
         });
     };
 
     const pollAllWatchlist = () => {
-      if (disposed || allPollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      if (disposed || allPollInFlight) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       allPollInFlight = true;
       kestrelApi
         .listSymbols()
         .then((list) => {
+          watchlistConsecutiveErrors = 0;
           if (disposed || list.length === 0) return;
           const nowMs = Date.now();
           const nowSec = Math.floor(nowMs / 1000);
           for (const inst of list) {
             // Do not overwrite sub-second direct Binance WS ticks with slower REST poll
             const lastDirect = directBinanceLastMs.get(inst.symbol) ?? 0;
-            if (nowMs - lastDirect >= 3_000) {
+            if (nowMs - lastDirect >= 5_000) {
               emitLiveTick(inst, nowSec);
             }
           }
@@ -1630,7 +1726,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             const prevMap = new Map(prev.map((i) => [i.symbol, i]));
             return list.map((srv) => {
               const lastDirect = directBinanceLastMs.get(srv.symbol) ?? 0;
-              if (nowMs - lastDirect < 3_000) {
+              if (nowMs - lastDirect < 5_000) {
                 const cur = prevMap.get(srv.symbol);
                 if (cur) return cur;
               }
@@ -1638,22 +1734,52 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             });
           });
         })
-        .catch(() => {})
+        .catch(() => {
+          watchlistConsecutiveErrors = Math.min(watchlistConsecutiveErrors + 1, 10);
+        })
         .finally(() => {
           allPollInFlight = false;
+          scheduleNextWatchlistPoll();
         });
     };
 
-    // Immediate first active quote fetch + continuous 450ms smart loop + 4s full watchlist cadence
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (activeLoopTimer !== null) {
+          window.clearTimeout(activeLoopTimer);
+          activeLoopTimer = null;
+        }
+        if (watchlistLoopTimer !== null) {
+          window.clearTimeout(watchlistLoopTimer);
+          watchlistLoopTimer = null;
+        }
+        return;
+      }
+      // Tab became visible again -> immediate refresh + resume gentle polling cadence
+      pollActiveQuote();
+      scheduleNextWatchlistPoll();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    // Immediate first active quote fetch + 5s active loop + 20s watchlist cadence (both pause when hidden)
     pollActiveQuote();
-    const allTimer = window.setInterval(pollAllWatchlist, 4_000);
+    scheduleNextWatchlistPoll();
 
     return () => {
       disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       if (activeLoopTimer !== null) {
         window.clearTimeout(activeLoopTimer);
       }
-      window.clearInterval(allTimer);
+      if (watchlistLoopTimer !== null) {
+        window.clearTimeout(watchlistLoopTimer);
+      }
       if (binanceReconnectTimer !== null) {
         window.clearTimeout(binanceReconnectTimer);
       }
@@ -1668,24 +1794,32 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   }, [authUser, wsConnected]);
 
   // Server-synced alert trigger watcher (essential on Vercel Serverless where WS is offline,
-  // and acts as a deduped safety net when WS is connected) so alert sound + toast + desktop
-  // notifications always fire alongside server-side email notifications.
+  // and acts as a deduped safety net when WS is connected). Pauses in hidden tabs & backs off on errors.
   useEffect(() => {
     if (!authUserId) return;
     let disposed = false;
     let timerId: number | null = null;
     let inFlight = false;
+    let consecutiveErrors = 0;
 
     const scheduleNext = () => {
       if (disposed) return;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
       const hidden = typeof document !== 'undefined' && document.hidden;
-      const delayMs = wsConnected ? 15_000 : hidden ? 4_000 : 2_500;
+      const delayMs = computeFallbackPollDelayMs('alerts', consecutiveErrors, hidden, wsConnected);
+      if (delayMs === null) return;
       timerId = window.setTimeout(pollAlerts, delayMs);
     };
 
     const pollAlerts = () => {
       if (disposed || inFlight) {
         scheduleNext();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
         return;
       }
       if (!alertsBootstrappedRef.current) {
@@ -1702,6 +1836,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       kestrelApi
         .listAlerts(undefined, { evaluate: !wsConnected })
         .then((freshAlerts) => {
+          consecutiveErrors = 0;
           if (disposed) return;
           const coord = alertCoordinatorRef.current;
           const newlyTriggered = coord
@@ -1742,16 +1877,37 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             }
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          consecutiveErrors = Math.min(consecutiveErrors + 1, 10);
+        })
         .finally(() => {
           inFlight = false;
           scheduleNext();
         });
     };
 
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        return;
+      }
+      pollAlerts();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     scheduleNext();
     return () => {
       disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [authUserId, wsConnected]);

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { config } from '../config.js';
 import { MemoryLruCache, SlidingWindowLimiter, WsTicketStore } from '../cache/memoryStore.js';
 import { signAccessToken, verifyAccessToken } from '../middleware/auth.js';
 import { evaluateAlertCondition } from '../services/marketData/alertEngine.js';
@@ -40,17 +41,23 @@ describe('backend-express core units', () => {
   });
 
   it('JWT sign and verify round-trips principal claims', () => {
-    const token = signAccessToken({
-      userId: 'user-123',
-      email: 'trader@kestrel.app',
-      role: 'ADMIN',
-      planTier: 'FREE',
-    });
-    const decoded = verifyAccessToken(token);
-    assert.equal(decoded.userId, 'user-123');
-    assert.equal(decoded.email, 'trader@kestrel.app');
-    assert.equal(decoded.role, 'ADMIN');
-    assert.equal(decoded.planTier, 'FREE');
+    const prevSecret = config.jwtSecret;
+    config.jwtSecret = 'kestrel-unit-test-secret-0123456789abcdef';
+    try {
+      const token = signAccessToken({
+        userId: 'user-123',
+        email: 'trader@kestrel.app',
+        role: 'ADMIN',
+        planTier: 'FREE',
+      });
+      const decoded = verifyAccessToken(token);
+      assert.equal(decoded.userId, 'user-123');
+      assert.equal(decoded.email, 'trader@kestrel.app');
+      assert.equal(decoded.role, 'ADMIN');
+      assert.equal(decoded.planTier, 'FREE');
+    } finally {
+      config.jwtSecret = prevSecret;
+    }
   });
 
   it('Alert engine evaluates Crossing Up, Crossing Down, Greater Than, Less Than accurately', () => {

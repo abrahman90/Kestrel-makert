@@ -1,0 +1,93 @@
+name: Kestrel Frontend & Express CI
+
+on:
+  push:
+    branches: [main, "phase-*"]
+    paths-ignore:
+      - "backend/**"
+      - "**.md"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "backend/**"
+      - "**.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kestrel-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (TypeScript, Tests, Vite Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check (tsc --noEmit)
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Production build (Vite)
+        run: npm run build
+
+  backend-express:
+    name: Backend Express (TypeScript, Tests, Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-express
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend-express/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check (tsc --noEmit)
+        run: npm run lint
+
+      - name: Run unit & security tests
+        env:
+          DOTENV_CONFIG_PATH: /dev/null
+        run: npm test
+
+      - name: Production build (tsc)
+        run: npm run build
+
+  env-hygiene:
+    name: Secret & .env Hygiene Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure no .env secrets are tracked
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Eq '(^|/)\.env(\.local|\.production)?$'; then
+            echo "ERROR: A .env file is tracked in git!" >&2
+            exit 1
+          fi
+          echo "No .env files tracked in git."

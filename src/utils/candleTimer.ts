@@ -4,14 +4,26 @@ export function getTimeframeDurationSeconds(tf: Timeframe): number {
   switch (tf) {
     case '1m':
       return 60;
+    case '2m':
+      return 120;
+    case '3m':
+      return 180;
     case '5m':
       return 300;
+    case '10m':
+      return 600;
     case '15m':
       return 900;
     case '30m':
       return 1800;
+    case '45m':
+      return 2700;
     case '1h':
       return 3600;
+    case '2h':
+      return 7200;
+    case '3h':
+      return 10800;
     case '4h':
       return 14400;
     case '1D':
@@ -20,12 +32,18 @@ export function getTimeframeDurationSeconds(tf: Timeframe): number {
       return 604800;
     case '1M':
       return 2592000;
+    case '3M':
+      return 7776000;
+    case '6M':
+      return 15552000;
+    case '12M':
+      return 31536000;
   }
 }
 
 /**
  * Returns the UTC epoch-second start of the active candle bucket for {@code tf},
- * matching backend {@code CandleTimeBuckets.java}.
+ * matching backend {@code getBucketStartSeconds}.
  */
 export function getCurrentBucketStartSeconds(tf: Timeframe, nowMs = Date.now()): number {
   const nowSec = Math.floor(nowMs / 1000);
@@ -36,10 +54,12 @@ export function getCurrentBucketStartSeconds(tf: Timeframe, nowMs = Date.now()):
     const mondayUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - daysSinceMonday, 0, 0, 0);
     return Math.floor(mondayUtc / 1000);
   }
-  if (tf === '1M') {
+  if (tf === '1M' || tf === '3M' || tf === '6M' || tf === '12M') {
     const d = new Date(nowMs);
-    const firstOfMonth = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 0, 0, 0);
-    return Math.floor(firstOfMonth / 1000);
+    const monthsPerBucket = tf === '1M' ? 1 : tf === '3M' ? 3 : tf === '6M' ? 6 : 12;
+    const startMonth = Math.floor(d.getUTCMonth() / monthsPerBucket) * monthsPerBucket;
+    const firstOfBucket = Date.UTC(d.getUTCFullYear(), startMonth, 1, 0, 0, 0);
+    return Math.floor(firstOfBucket / 1000);
   }
   const dur = getTimeframeDurationSeconds(tf);
   return Math.floor(nowSec / dur) * dur;
@@ -53,9 +73,11 @@ export function getNextCandleCloseMs(tf: Timeframe, nowMs = Date.now()): number 
     const startSec = getCurrentBucketStartSeconds('1W', nowMs);
     return (startSec + 7 * 86400) * 1000;
   }
-  if (tf === '1M') {
+  if (tf === '1M' || tf === '3M' || tf === '6M' || tf === '12M') {
     const d = new Date(nowMs);
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 0, 0);
+    const monthsPerBucket = tf === '1M' ? 1 : tf === '3M' ? 3 : tf === '6M' ? 6 : 12;
+    const nextStartMonth = (Math.floor(d.getUTCMonth() / monthsPerBucket) + 1) * monthsPerBucket;
+    return Date.UTC(d.getUTCFullYear(), nextStartMonth, 1, 0, 0, 0);
   }
   const dur = getTimeframeDurationSeconds(tf);
   const startSec = getCurrentBucketStartSeconds(tf, nowMs);
@@ -147,7 +169,18 @@ export function formatCandleCountdown(remainingSeconds: number, tf: Timeframe): 
   const mins = Math.floor((sec % 3600) / 60);
   const secs = sec % 60;
 
-  if (hours > 0 || tf === '4h' || tf === '1D' || tf === '1W' || tf === '1M') {
+  if (
+    hours > 0 ||
+    tf === '2h' ||
+    tf === '3h' ||
+    tf === '4h' ||
+    tf === '1D' ||
+    tf === '1W' ||
+    tf === '1M' ||
+    tf === '3M' ||
+    tf === '6M' ||
+    tf === '12M'
+  ) {
     return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
   }
 
@@ -158,14 +191,26 @@ export function formatTimeframeShortLabel(tf: Timeframe): string {
   switch (tf) {
     case '1m':
       return '1';
+    case '2m':
+      return '2';
+    case '3m':
+      return '3';
     case '5m':
       return '5';
+    case '10m':
+      return '10';
     case '15m':
       return '15';
     case '30m':
       return '30';
+    case '45m':
+      return '45';
     case '1h':
       return '1H';
+    case '2h':
+      return '2H';
+    case '3h':
+      return '3H';
     case '4h':
       return '4H';
     case '1D':
@@ -174,5 +219,11 @@ export function formatTimeframeShortLabel(tf: Timeframe): string {
       return '1W';
     case '1M':
       return '1M';
+    case '3M':
+      return '3M';
+    case '6M':
+      return '6M';
+    case '12M':
+      return '12M';
   }
 }

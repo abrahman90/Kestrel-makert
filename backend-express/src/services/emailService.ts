@@ -38,6 +38,7 @@ export function isSmtpConfigured(): boolean {
 export interface EmailSendOutcome {
   status: 'SENT' | 'SKIPPED' | 'FAILED';
   failureReason?: string;
+  permanent?: boolean;
 }
 
 function isInvalidEmailFormat(email: string): boolean {
@@ -55,18 +56,19 @@ export async function sendEmailWithRetry(params: {
   maxAttempts?: number;
 }): Promise<EmailSendOutcome> {
   if (isInvalidEmailFormat(params.to)) {
-    return { status: 'FAILED', failureReason: 'Invalid recipient email address' };
+    return { status: 'FAILED', permanent: true, failureReason: 'Invalid recipient email address' };
   }
   if (/\.local$/i.test(params.to.trim())) {
     return {
       status: 'FAILED',
+      permanent: true,
       failureReason: `Recipient "${params.to}" uses a non-deliverable .local address. Sign in with a real email account.`,
     };
   }
 
   const transporter = getTransporter();
   if (!transporter) {
-    return { status: 'SKIPPED', failureReason: 'SMTP_HOST is not configured' };
+    return { status: 'SKIPPED', permanent: true, failureReason: 'SMTP_HOST is not configured' };
   }
 
   const maxAttempts = params.maxAttempts ?? 3;
@@ -93,7 +95,7 @@ export async function sendEmailWithRetry(params: {
       });
       // Do not retry permanent 5xx recipient rejections or SMTP authentication errors
       if (/535|534|550|551|553|EAUTH|invalid login|username and password not accepted|rejected/i.test(msg)) {
-        return { status: 'FAILED', failureReason: msg };
+        return { status: 'FAILED', permanent: true, failureReason: msg };
       }
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt - 1)));
@@ -101,7 +103,7 @@ export async function sendEmailWithRetry(params: {
     }
   }
 
-  return { status: 'FAILED', failureReason: lastErr };
+  return { status: 'FAILED', permanent: false, failureReason: lastErr };
 }
 
 export function buildAlertEmailHtml(params: {

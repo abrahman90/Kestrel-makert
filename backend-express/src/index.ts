@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { config } from './config.js';
+import { assertValidJwtSecret, config } from './config.js';
 import { createApp } from './app.js';
 import { pool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
@@ -8,21 +8,19 @@ import { alertEngine } from './services/marketData/alertEngine.js';
 import { seedInitialNewsAndCalendar, syncFinnhubNewsIfConfigured } from './routes/news.js';
 import { pruneOldChartAnalytics } from './services/chartAnalyticsService.js';
 import { marketWsHub } from './services/wsHub.js';
+import { errorTracker } from './services/errorTracker.js';
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[kestrel-express] Unhandled promise rejection:', reason);
+  errorTracker.capture(reason, { source: 'process.unhandledRejection' });
 });
 
 process.on('uncaughtException', (err) => {
-  console.error('[kestrel-express] Uncaught exception:', err);
+  errorTracker.capture(err, { source: 'process.uncaughtException' });
 });
 
 async function bootstrap() {
-  if (config.isProd && config.jwtSecret.startsWith('dev-only-')) {
-    console.warn(
-      '[kestrel-express] WARNING: JWT_SECRET is using the default dev secret in production! Set a strong random JWT_SECRET env var.'
-    );
-  }
+  // Refuse to start if JWT_SECRET is missing, default, or < 32 chars
+  assertValidJwtSecret();
 
   console.log('[kestrel-express] Running PostgreSQL migrations...');
   await runMigrations();

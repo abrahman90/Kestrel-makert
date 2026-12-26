@@ -136,7 +136,12 @@ export function CalendarScreen() {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {economicEvents.length === 0 ? (
+        <EmptyState
+          title="No data"
+          description="No live economic calendar events are currently available."
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           title="No scheduled releases match filters"
           description="Select a different currency, date, or impact threshold to view upcoming macroeconomic events."

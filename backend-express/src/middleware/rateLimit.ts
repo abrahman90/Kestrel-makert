@@ -8,7 +8,7 @@ export function rateLimit(opts: {
   windowMs: number;
   keyByUser?: boolean;
 }) {
-  return (req: Request, _res: Response, next: NextFunction) => {
+  return (req: Request, res: Response, next: NextFunction) => {
     const identity =
       opts.keyByUser && req.user?.userId
         ? `u:${req.user.userId}`
@@ -18,7 +18,14 @@ export function rateLimit(opts: {
       opts.maxRequests,
       opts.windowMs
     );
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('X-RateLimit-Limit', String(opts.maxRequests));
+      res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+    }
     if (!result.allowed) {
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(opts.windowMs / 1000))));
+      }
       next(new HttpError(429, 'RATE_LIMIT_EXCEEDED', 'Too many requests, please try again shortly'));
       return;
     }

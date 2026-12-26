@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { errorTracker } from '../services/errorTracker.js';
 
 export class HttpError extends Error {
   status: number;
@@ -30,11 +31,18 @@ export function asyncHandler(
 
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): void {
   if (err instanceof HttpError) {
+    if (err.status >= 500) {
+      errorTracker.capture(err, {
+        source: 'express.http_error',
+        statusCode: err.status,
+        path: req.path,
+      });
+    }
     res.status(err.status).json({
       timestamp: new Date().toISOString(),
       status: err.status,
@@ -47,7 +55,11 @@ export function errorHandler(
   }
 
   const message = err instanceof Error ? err.message : 'Internal server error';
-  console.error('[error]', err);
+  errorTracker.capture(err, {
+    source: 'express.unhandled',
+    statusCode: 500,
+    path: req.path,
+  });
   res.status(500).json({
     timestamp: new Date().toISOString(),
     status: 500,

@@ -4,13 +4,16 @@ import { config } from '../config.js';
 import { eventBus } from '../services/eventBus.js';
 import {
   buildPersistCandlesUpsertSql,
+  filterClosedMarketWeekendBars,
   HIDDEN_NO_LIVE_SOURCE_SYMBOLS,
+  isCandleBarClosed,
   isSymbolHiddenInLiveMode,
   MarketDataEngine,
   persistCandlesWithQuery,
   STALE_QUOTE_THRESHOLD_SEC,
 } from '../services/marketData/ohlcEngine.js';
 import { isQuoteEligibleForAlert } from '../services/marketData/alertEngine.js';
+import { shouldSeedPlaceholderNewsAndCalendar } from '../routes/news.js';
 import { isOhlcMismatch } from '../scripts/auditCandles.js';
 
 function createEngineWithSymbols(symbols: Array<{ id: number; symbol: string; assetClass: string; category: 'Forex' | 'Crypto' | 'Stocks' | 'Indices' | 'Commodities'; decimals: number }>) {
@@ -347,6 +350,139 @@ describe('Phase 1: Remove false prices & real-only alert evaluation', () => {
     assert.equal(mergedTickBar.isComplete, false);
   });
 
+  it('marks still-forming provider history bars is_complete = FALSE so the final tick-built bar updates high, low, and close', async () => {
+    // 2026-12-26 10:15:00 UTC (midway through the 10:00 1h candle)
+    const closedBarTime = Math.floor(Date.UTC(2026, 11, 26, 9, 0, 0) / 1000);
+    const formingBarTime = Math.floor(Date.UTC(2026, 11, 26, 10, 0, 0) / 1000);
+    const midBarNowSec = Math.floor(Date.UTC(2026, 11, 26, 10, 15, 0) / 1000);
+
+    assert.equal(isCandleBarClosed(closedBarTime, '1h', midBarNowSec), true);
+    assert.equal(isCandleBarClosed(formingBarTime, '1h', midBarNowSec), false);
+    // Monthly boundary check (31-day January)
+    const janStart = Math.floor(Date.UTC(2026, 0, 1, 0, 0, 0) / 1000);
+    const jan31 = Math.floor(Date.UTC(2026, 0, 31, 12, 0, 0) / 1000);
+    const feb1 = Math.floor(Date.UTC(2026, 1, 1, 0, 0, 0) / 1000);
+    assert.equal(isCandleBarClosed(janStart, '1M', jan31), false);
+    assert.equal(isCandleBarClosed(janStart, '1M', feb1), true);
+
+    interface StoredRow {
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      dataSource: string;
+      isComplete: boolean;
+    }
+    const table = new Map<string, StoredRow>();
+
+    const mockQuery = async (sql: string, args: unknown[] = []) => {
+      // Handle batched rows (10 params per row)
+      for (let i = 0; i < args.length; i += 10) {
+        const symId = args[i] as number;
+        const tf = args[i + 1] as string;
+        const timeSec = args[i + 2] as number;
+        const open = args[i + 3] as number;
+        const high = args[i + 4] as number;
+        const low = args[i + 5] as number;
+        const close = args[i + 6] as number;
+        const volume = args[i + 7] as number;
+        const dataSource = args[i + 8] as string;
+        const isComplete = args[i + 9] as boolean;
+        const key = `${symId}|${tf}|${timeSec}`;
+        const existing = table.get(key);
+        if (!existing) {
+          table.set(key, { open, high, low, close, volume, dataSource, isComplete });
+          continue;
+        }
+        if (sql.includes('WHERE candles.is_complete = FALSE')) {
+          if (!existing.isComplete) {
+            table.set(key, {
+              open: existing.open,
+              high: Math.max(existing.high, high),
+              low: Math.min(existing.low, low),
+              close,
+              volume: Math.max(existing.volume, volume),
+              dataSource,
+              isComplete: false,
+            });
+          }
+        } else if (sql.includes('is_complete = TRUE')) {
+          table.set(key, { open, high, low, close, volume, dataSource, isComplete: true });
+        } else {
+          // provider_forming
+          table.set(key, { open, high, low, close, volume, dataSource, isComplete: false });
+        }
+      }
+    };
+
+    // 1. At 10:15, provider history returns closed 09:00 bar + still-forming 10:00 bar
+    await persistCandlesWithQuery(
+      mockQuery,
+      1,
+      '1h',
+      [
+        { time: closedBarTime, open: 1.07, high: 1.073, low: 1.069, close: 1.072, volume: 300 },
+        { time: formingBarTime, open: 1.072, high: 1.0735, low: 1.0715, close: 1.0725, volume: 40 },
+      ],
+      'biquote',
+      'provider_history',
+      midBarNowSec
+    );
+
+    const storedClosed = table.get(`1|1h|${closedBarTime}`)!;
+    const storedForming = table.get(`1|1h|${formingBarTime}`)!;
+    assert.equal(storedClosed.isComplete, true);
+    assert.equal(storedForming.isComplete, false);
+
+    // 2. At 11:00 rollover, ticks have pushed 10:00 bar to higher high, lower low, and new close
+    await persistCandlesWithQuery(
+      mockQuery,
+      1,
+      '1h',
+      [{ time: formingBarTime, open: 1.072, high: 1.078, low: 1.0702, close: 1.0765, volume: 210 }],
+      'biquote',
+      'tick_aggregated',
+      formingBarTime + 3600
+    );
+
+    const afterRollover = table.get(`1|1h|${formingBarTime}`)!;
+    assert.equal(afterRollover.open, 1.072);
+    assert.equal(afterRollover.high, 1.078);
+    assert.equal(afterRollover.low, 1.0702);
+    assert.equal(afterRollover.close, 1.0765);
+    assert.equal(afterRollover.volume, 210);
+    assert.equal(afterRollover.isComplete, false);
+
+    // 3. Meanwhile, a partial tick bar for the closed 09:00 bar is STILL blocked from overwriting it
+    await persistCandlesWithQuery(
+      mockQuery,
+      1,
+      '1h',
+      [{ time: closedBarTime, open: 1.072, high: 1.0721, low: 1.0719, close: 1.072, volume: 2 }],
+      'biquote',
+      'tick_aggregated',
+      formingBarTime + 3600
+    );
+    assert.deepEqual(table.get(`1|1h|${closedBarTime}`), storedClosed);
+
+    // 4. After 11:00, a fresh provider_history fetch promotes the now-closed 10:00 bar to is_complete = TRUE
+    await persistCandlesWithQuery(
+      mockQuery,
+      1,
+      '1h',
+      [{ time: formingBarTime, open: 1.072, high: 1.0782, low: 1.0701, close: 1.0764, volume: 215 }],
+      'biquote',
+      'provider_history',
+      formingBarTime + 3660
+    );
+    const finalized = table.get(`1|1h|${formingBarTime}`)!;
+    assert.equal(finalized.high, 1.0782);
+    assert.equal(finalized.low, 1.0701);
+    assert.equal(finalized.close, 1.0764);
+    assert.equal(finalized.isComplete, true);
+  });
+
   it('auditCandles mismatch detector flags simulated-widened bars stored under real provider names', () => {
     const clean = isOhlcMismatch(
       { open: 1.07485, high: 1.0752, low: 1.0741, close: 1.0749 },
@@ -361,5 +497,80 @@ describe('Phase 1: Remove false prices & real-only alert evaluation', () => {
       5
     );
     assert.equal(corrupted.mismatch, true);
+  });
+
+  it('filters stored weekend candles on read for Forex/Metals/Indices while preserving 24/7 Crypto (without DB deletes)', async () => {
+    // 2026-12-18 is Friday (EST = UTC-5):
+    //   15:00 NY = 20:00 UTC (OPEN)
+    //   18:00 NY = 23:00 UTC (CLOSED weekend)
+    // 2026-12-19 Saturday 12:00 NY = 17:00 UTC (CLOSED weekend)
+    // 2026-12-20 Sunday 10:00 NY = 15:00 UTC (CLOSED weekend)
+    // 2026-12-20 Sunday 18:00 NY = 23:00 UTC (OPEN)
+    const friOpen = Math.floor(Date.UTC(2026, 11, 18, 20, 0, 0) / 1000);
+    const friClosed = Math.floor(Date.UTC(2026, 11, 18, 23, 0, 0) / 1000);
+    const satClosed = Math.floor(Date.UTC(2026, 11, 19, 17, 0, 0) / 1000);
+    const sunClosed = Math.floor(Date.UTC(2026, 11, 20, 15, 0, 0) / 1000);
+    const sunOpen = Math.floor(Date.UTC(2026, 11, 20, 23, 0, 0) / 1000);
+
+    const rawStoredBars = [friOpen, friClosed, satClosed, sunClosed, sunOpen].map((t) => ({
+      time: t,
+      open: 1.08,
+      high: 1.081,
+      low: 1.079,
+      close: 1.0805,
+      volume: 50,
+      dataSource: 'biquote',
+    }));
+
+    // Direct filter check
+    const fxFiltered = filterClosedMarketWeekendBars(rawStoredBars, 'Forex', '1h');
+    assert.deepEqual(
+      fxFiltered.map((b) => b.time),
+      [friOpen, sunOpen]
+    );
+    const cryptoFiltered = filterClosedMarketWeekendBars(rawStoredBars, 'Crypto', '1h');
+    assert.equal(cryptoFiltered.length, 5);
+
+    // End-to-end MarketDataEngine.getCandles() read path check with stubbed stored query
+    const engine = createEngineWithSymbols([
+      { id: 1, symbol: 'EUR/USD', assetClass: 'FOREX', category: 'Forex', decimals: 5 },
+      { id: 2, symbol: 'BTC/USD', assetClass: 'CRYPTO', category: 'Crypto', decimals: 2 },
+    ]);
+    const internal = engine as unknown as {
+      newestTimeCache: { set: (k: string, v: number) => void };
+      queryStoredCandles: () => Promise<typeof rawStoredBars>;
+      fetchExternalCandles: () => Promise<typeof rawStoredBars>;
+    };
+    internal.newestTimeCache.set('EUR/USD|1h', sunOpen);
+    internal.newestTimeCache.set('BTC/USD|1h', sunOpen);
+    internal.queryStoredCandles = async () => rawStoredBars;
+    internal.fetchExternalCandles = async () => [];
+
+    const fxRead = await engine.getCandles({
+      symbol: 'EUR/USD',
+      timeframe: '1h',
+      limit: 50,
+      before: sunOpen + 3600,
+      maxHistoryBars: 5000,
+    });
+    assert.deepEqual(
+      fxRead.candles.map((c) => c.time),
+      [friOpen, sunOpen]
+    );
+
+    const btcRead = await engine.getCandles({
+      symbol: 'BTC/USD',
+      timeframe: '1h',
+      limit: 50,
+      before: sunOpen + 3600,
+      maxHistoryBars: 5000,
+    });
+    assert.equal(btcRead.candles.length, 5);
+  });
+
+  it('disables placeholder news articles and economic calendar seeding in live mode', () => {
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('live'), false);
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('LIVE'), false);
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('simulated'), true);
   });
 });

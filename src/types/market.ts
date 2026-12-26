@@ -13,7 +13,25 @@ export type NavSection =
   | 'portfolio'
   | 'settings';
 
-export type Timeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
+export type Timeframe =
+  | '1m'
+  | '2m'
+  | '3m'
+  | '5m'
+  | '10m'
+  | '15m'
+  | '30m'
+  | '45m'
+  | '1h'
+  | '2h'
+  | '3h'
+  | '4h'
+  | '1D'
+  | '1W'
+  | '1M'
+  | '3M'
+  | '6M'
+  | '12M';
 
 export type ChartStyle = 'candles' | 'hollow' | 'line' | 'area' | 'heikin_ashi';
 

@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import { config } from './config.js';
+import { assertValidJwtSecret, config, isCorsOriginAllowed } from './config.js';
 import { checkDbHealth } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -21,6 +21,7 @@ import { screenerRouter } from './routes/screener.js';
 import { adminRouter } from './routes/admin.js';
 import { marketDataEngine } from './services/marketData/ohlcEngine.js';
 import { marketWsHub } from './services/wsHub.js';
+import { errorTracker } from './services/errorTracker.js';
 
 let serverlessInitPromise: Promise<void> | null = null;
 let serverlessInitialized = false;
@@ -32,6 +33,8 @@ function sanitizeErrorMessage(err: unknown): string {
 }
 
 async function ensureServerlessReady(): Promise<void> {
+  // Always enforce JWT_SECRET on serverless cold starts
+  assertValidJwtSecret();
   if (!serverlessInitPromise) {
     serverlessInitPromise = (async () => {
       await runMigrations();
@@ -50,29 +53,12 @@ async function ensureServerlessReady(): Promise<void> {
   await serverlessInitPromise;
 }
 
-function isCorsOriginAllowed(rawOrigin: string): boolean {
-  const origin = rawOrigin.trim().replace(/\/+$/, '');
-  const allowed = new Set([...config.corsAllowedOrigins, config.appPublicUrl]);
-  if (process.env.VERCEL === '1') {
-    allowed.add('https://*.vercel.app');
-  }
-
-  for (const pattern of allowed) {
-    if (!pattern) continue;
-    if (pattern === '*' || pattern === origin) return true;
-    if (pattern.includes('*')) {
-      const escaped = pattern
-        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*/g, '[^/]+');
-      if (new RegExp(`^${escaped}$`, 'i').test(origin)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
+export { isCorsOriginAllowed };
 
 export function createApp() {
+  // Refuse to create/boot the Express app (including Vercel serverless) with an invalid JWT_SECRET
+  assertValidJwtSecret();
+
   const app = express();
   app.set('trust proxy', 1);
 
@@ -147,20 +133,35 @@ export function createApp() {
     });
   });
 
-  // Lightweight health endpoint for Vercel / Render / Railway / Fly.io
+  // Health endpoint for uptime monitors (UptimeRobot, Better Stack, Render, Railway, Vercel)
   app.get('/health', async (_req, res) => {
     if (process.env.VERCEL === '1' && !serverlessInitialized) {
       await ensureServerlessReady().catch(() => {});
     }
+    const dbStartMs = Date.now();
     const dbOk = await checkDbHealth();
+    const dbLatencyMs = Date.now() - dbStartMs;
     const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const lastRealTickByProvider = marketDataEngine.getLastRealTickByProvider();
+    const alertHealth = alertEngine.getHealthStatus();
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'UP' : 'DEGRADED',
       service: 'kestrel-backend-express',
       db: dbOk ? 'UP' : 'DOWN',
+      dbLatencyMs,
       dbConfigured: config.hasExternalDatabaseUrl,
       migrated: process.env.VERCEL === '1' ? serverlessInitialized : true,
       initError: lastServerlessInitError,
+      providers: {
+        mode: config.marketData.mode,
+        lastRealTickByProvider,
+      },
+      alerts: {
+        lastAlertCheckAt: alertHealth.lastAlertCheckAt,
+        lastAlertCheckAgeSeconds: alertHealth.lastAlertCheckAgeSeconds,
+        lastRestartCatchUpAt: alertHealth.lastRestartCatchUpAt,
+      },
+      errorTracking: errorTracker.getSummary(),
       wsConnections: marketWsHub.activeConnectionCount(),
       memoryRssMb: memMb,
       uptimeSeconds: Math.round(process.uptime()),

@@ -1,0 +1,36 @@
+name: Uptime & Health Check
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health-check:
+    name: Verify /health endpoint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check backend /health
+        env:
+          BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
+          ERROR_WEBHOOK_URL: ${{ secrets.ERROR_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          URL="${BACKEND_HEALTH_URL:-https://backend-express-one-ruby.vercel.app/health}"
+          echo "Checking $URL ..."
+          BODY=$(curl -sS --max-time 15 -w "\n%{http_code}" "$URL")
+          CODE=$(echo "$BODY" | tail -n1)
+          JSON=$(echo "$BODY" | sed '$d')
+          echo "HTTP $CODE"
+          echo "$JSON"
+          if [ "$CODE" != "200" ] || ! echo "$JSON" | grep -q '"db":"UP"'; then
+            if [ -n "${ERROR_WEBHOOK_URL:-}" ]; then
+              curl -sS -X POST "$ERROR_WEBHOOK_URL" \
+                -H "Content-Type: application/json" \
+                -d "{\"text\":\"Kestrel health check FAILED (HTTP $CODE) on $URL\"}" || true
+            fi
+            exit 1
+          fi

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -30,26 +30,7 @@ import {
 import { CreateAlertModal, GlobalSearchModal } from './components/layout/GlobalModals';
 import { ToastContainer } from './components/ui/DesignSystem';
 import { KestrelLoader } from './components/ui/KestrelLoader';
-import { AdminForbiddenView } from './components/admin/AdminForbiddenView';
-import { AdminPortal } from './components/admin/AdminPortal';
-import { OverviewScreen } from './components/screens/OverviewScreen';
-import { ChartWorkspace } from './components/charts/ChartWorkspace';
-import { SharedLayoutView } from './components/charts/SharedLayoutView';
-import { MarketsScreen } from './components/screens/MarketsScreen';
-import { ScreenerScreen } from './components/screens/ScreenerScreen';
-import { WatchlistScreen } from './components/screens/WatchlistScreen';
-import { TechnicalAnalysisScreen } from './components/screens/TechnicalAnalysisScreen';
-import { AlertsScreen } from './components/screens/AlertsScreen';
-import { NewsScreen } from './components/screens/NewsScreen';
-import { CalendarScreen } from './components/screens/CalendarScreen';
-import { PortfolioScreen } from './components/screens/PortfolioScreen';
-import { SettingsScreen } from './components/screens/SettingsScreen';
-import { Landing } from './pages/Landing';
-import { Journal } from './pages/Journal';
-import { Calendar } from './pages/Calendar';
-import { Affiliate } from './pages/Affiliate';
-import { Blog } from './pages/Blog';
-import { Contact } from './pages/Contact';
+import { captureFrontendError } from './utils/errorTracker';
 import {
   AdminSection,
   adminSectionToPath,
@@ -57,6 +38,58 @@ import {
   isAdminUser,
   parseAdminSectionFromPath,
 } from './utils/adminGuard';
+
+// Route & workspace code splitting: keeps the main entry chunk lean and cacheable
+const AdminForbiddenView = lazy(() =>
+  import('./components/admin/AdminForbiddenView').then((m) => ({ default: m.AdminForbiddenView }))
+);
+const AdminPortal = lazy(() =>
+  import('./components/admin/AdminPortal').then((m) => ({ default: m.AdminPortal }))
+);
+const OverviewScreen = lazy(() =>
+  import('./components/screens/OverviewScreen').then((m) => ({ default: m.OverviewScreen }))
+);
+const ChartWorkspace = lazy(() =>
+  import('./components/charts/ChartWorkspace').then((m) => ({ default: m.ChartWorkspace }))
+);
+const SharedLayoutView = lazy(() =>
+  import('./components/charts/SharedLayoutView').then((m) => ({ default: m.SharedLayoutView }))
+);
+const MarketsScreen = lazy(() =>
+  import('./components/screens/MarketsScreen').then((m) => ({ default: m.MarketsScreen }))
+);
+const ScreenerScreen = lazy(() =>
+  import('./components/screens/ScreenerScreen').then((m) => ({ default: m.ScreenerScreen }))
+);
+const WatchlistScreen = lazy(() =>
+  import('./components/screens/WatchlistScreen').then((m) => ({ default: m.WatchlistScreen }))
+);
+const TechnicalAnalysisScreen = lazy(() =>
+  import('./components/screens/TechnicalAnalysisScreen').then((m) => ({
+    default: m.TechnicalAnalysisScreen,
+  }))
+);
+const AlertsScreen = lazy(() =>
+  import('./components/screens/AlertsScreen').then((m) => ({ default: m.AlertsScreen }))
+);
+const NewsScreen = lazy(() =>
+  import('./components/screens/NewsScreen').then((m) => ({ default: m.NewsScreen }))
+);
+const CalendarScreen = lazy(() =>
+  import('./components/screens/CalendarScreen').then((m) => ({ default: m.CalendarScreen }))
+);
+const PortfolioScreen = lazy(() =>
+  import('./components/screens/PortfolioScreen').then((m) => ({ default: m.PortfolioScreen }))
+);
+const SettingsScreen = lazy(() =>
+  import('./components/screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+);
+const Landing = lazy(() => import('./pages/Landing').then((m) => ({ default: m.Landing })));
+const Journal = lazy(() => import('./pages/Journal').then((m) => ({ default: m.Journal })));
+const Calendar = lazy(() => import('./pages/Calendar').then((m) => ({ default: m.Calendar })));
+const Affiliate = lazy(() => import('./pages/Affiliate').then((m) => ({ default: m.Affiliate })));
+const Blog = lazy(() => import('./pages/Blog').then((m) => ({ default: m.Blog })));
+const Contact = lazy(() => import('./pages/Contact').then((m) => ({ default: m.Contact })));
 
 function WorkspaceRouter({
   chartRightPanelOpen,
@@ -73,11 +106,13 @@ function WorkspaceRouter({
 }) {
   const { activeScreen } = usePlatform();
 
+  let screenEl: React.ReactNode;
   switch (activeScreen) {
     case 'overview':
-      return <OverviewScreen />;
+      screenEl = <OverviewScreen />;
+      break;
     case 'charts':
-      return (
+      screenEl = (
         <ChartWorkspace
           externalRightPanelOpen={chartRightPanelOpen}
           externalRightPanelTab={chartRightPanelTab}
@@ -86,26 +121,36 @@ function WorkspaceRouter({
           onOpenAdmin={onOpenAdmin}
         />
       );
+      break;
     case 'markets':
-      return <MarketsScreen />;
+      screenEl = <MarketsScreen />;
+      break;
     case 'screener':
-      return <ScreenerScreen />;
+      screenEl = <ScreenerScreen />;
+      break;
     case 'watchlists':
-      return <WatchlistScreen />;
+      screenEl = <WatchlistScreen />;
+      break;
     case 'technical':
-      return <TechnicalAnalysisScreen />;
+      screenEl = <TechnicalAnalysisScreen />;
+      break;
     case 'alerts':
-      return <AlertsScreen />;
+      screenEl = <AlertsScreen />;
+      break;
     case 'news':
-      return <NewsScreen />;
+      screenEl = <NewsScreen />;
+      break;
     case 'calendar':
-      return <CalendarScreen />;
+      screenEl = <CalendarScreen />;
+      break;
     case 'portfolio':
-      return <PortfolioScreen />;
+      screenEl = <PortfolioScreen />;
+      break;
     case 'settings':
-      return <SettingsScreen />;
+      screenEl = <SettingsScreen />;
+      break;
     default:
-      return (
+      screenEl = (
         <ChartWorkspace
           externalRightPanelOpen={chartRightPanelOpen}
           externalRightPanelTab={chartRightPanelTab}
@@ -114,7 +159,14 @@ function WorkspaceRouter({
           onOpenAdmin={onOpenAdmin}
         />
       );
+      break;
   }
+
+  return (
+    <Suspense fallback={<KestrelLoader variant="fullscreen" label="Loading workspace..." />}>
+      {screenEl}
+    </Suspense>
+  );
 }
 
 function SharedLayoutRoute() {
@@ -350,6 +402,10 @@ class PlatformErrorBoundary extends React.Component<
     return { hasError: true, message: error?.message || 'Unexpected rendering error' };
   }
 
+  componentDidCatch(error: Error) {
+    captureFrontendError(error, 'error_boundary');
+  }
+
   render() {
     if (this.state.hasError) {
       return (
@@ -380,23 +436,25 @@ export default function App() {
       <BrowserRouter>
         <PlatformProvider>
           <AuthProvider>
-            <Routes>
-              {/* Public marketing & content routes sharing <Header /> and <Footer /> */}
-              <Route element={<Layout />}>
-                <Route path="/" element={<Landing />} />
-                <Route path="/journal" element={<Journal />} />
-                <Route path="/calendar" element={<Calendar />} />
-                <Route path="/affiliate" element={<Affiliate />} />
-                <Route path="/blog" element={<Blog />} />
-                <Route path="/contact" element={<Contact />} />
-              </Route>
+            <Suspense fallback={<KestrelLoader variant="fullscreen" label="Loading Kestrel..." />}>
+              <Routes>
+                {/* Public marketing & content routes sharing <Header /> and <Footer /> */}
+                <Route element={<Layout />}>
+                  <Route path="/" element={<Landing />} />
+                  <Route path="/journal" element={<Journal />} />
+                  <Route path="/calendar" element={<Calendar />} />
+                  <Route path="/affiliate" element={<Affiliate />} />
+                  <Route path="/blog" element={<Blog />} />
+                  <Route path="/contact" element={<Contact />} />
+                </Route>
 
-              {/* Existing trading workspace, admin portal, and shared snapshot routes */}
-              <Route path="/chart" element={<ChartWorkspaceRoute />} />
-              <Route path="/admin/*" element={<AdminRoute />} />
-              <Route path="/shared/:token" element={<SharedLayoutRoute />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                {/* Existing trading workspace, admin portal, and shared snapshot routes */}
+                <Route path="/chart" element={<ChartWorkspaceRoute />} />
+                <Route path="/admin/*" element={<AdminRoute />} />
+                <Route path="/shared/:token" element={<SharedLayoutRoute />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </AuthProvider>
         </PlatformProvider>
       </BrowserRouter>

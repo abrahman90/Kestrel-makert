@@ -120,7 +120,12 @@ export function NewsScreen() {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {news.length === 0 ? (
+        <EmptyState
+          title="No data"
+          description="No live market news articles are currently available."
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           title="No matching articles"
           description="Try clearing your search term or selecting a broader market category."

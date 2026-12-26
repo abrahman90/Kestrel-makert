@@ -10,7 +10,13 @@ export const calendarRouter = Router();
 let lastNewsSyncAt: string | null = null;
 let newsProviderState: 'ACTIVE' | 'DEGRADED' | 'DISABLED' | 'SEED' = config.marketData.finnhubApiKey
   ? 'ACTIVE'
-  : 'SEED';
+  : config.marketData.mode === 'simulated'
+    ? 'SEED'
+    : 'DISABLED';
+
+export function shouldSeedPlaceholderNewsAndCalendar(mode: string = config.marketData.mode): boolean {
+  return mode.trim().toLowerCase() === 'simulated';
+}
 
 export async function syncFinnhubNewsIfConfigured(): Promise<{
   synced: boolean;
@@ -92,7 +98,11 @@ export async function getNewsAdminSummary() {
     articlesByCategory[row.category] = Number(row.count);
   }
   return {
-    provider: config.marketData.finnhubApiKey ? 'finnhub' : 'kestrel-seed',
+    provider: config.marketData.finnhubApiKey
+      ? 'finnhub'
+      : shouldSeedPlaceholderNewsAndCalendar()
+        ? 'kestrel-seed'
+        : 'none',
     state: newsProviderState,
     lastSyncAt: lastNewsSyncAt,
     itemCount: Number(countRes.rows[0]?.count || 0),
@@ -104,6 +114,11 @@ export async function getNewsAdminSummary() {
 
 export async function seedInitialNewsAndCalendar(): Promise<void> {
   await syncFinnhubNewsIfConfigured();
+
+  // Never insert placeholder news articles or synthetic economic events in live mode
+  if (!shouldSeedPlaceholderNewsAndCalendar()) {
+    return;
+  }
 
   const existingNews = await query<{ count: string }>('SELECT COUNT(*)::text AS count FROM news_articles');
   if (Number(existingNews.rows[0]?.count || 0) === 0) {
@@ -192,13 +207,21 @@ newsRouter.get(
     const size = Math.max(1, Math.min(100, Number(req.query.size) || 50));
     const category = typeof req.query.category === 'string' && req.query.category !== 'All' ? req.query.category : null;
 
+    const excludePlaceholders = !shouldSeedPlaceholderNewsAndCalendar();
+    const liveNewsFilter =
+      `(external_id IS NULL OR external_id NOT LIKE 'seed-%') AND source NOT IN ('Kestrel Macro Wire', 'Kestrel Digital Desk', 'Kestrel Wire')`;
+
     const r = category
       ? await query(
-          `SELECT * FROM news_articles WHERE LOWER(category) = LOWER($1) ORDER BY published_at DESC LIMIT $2 OFFSET $3`,
+          `SELECT * FROM news_articles
+           WHERE LOWER(category) = LOWER($1)${excludePlaceholders ? ` AND ${liveNewsFilter}` : ''}
+           ORDER BY published_at DESC LIMIT $2 OFFSET $3`,
           [category, size, page * size]
         )
       : await query(
-          `SELECT * FROM news_articles ORDER BY published_at DESC LIMIT $1 OFFSET $2`,
+          `SELECT * FROM news_articles
+           ${excludePlaceholders ? `WHERE ${liveNewsFilter}` : ''}
+           ORDER BY published_at DESC LIMIT $1 OFFSET $2`,
           [size, page * size]
         );
 
@@ -229,13 +252,25 @@ newsRouter.get(
   '/status',
   requireAuth,
   asyncHandler(async (_req, res) => {
-    const countRes = await query<{ count: string }>('SELECT COUNT(*)::text AS count FROM news_articles');
+    const excludePlaceholders = !shouldSeedPlaceholderNewsAndCalendar();
+    const countRes = await query<{ count: string }>(
+      excludePlaceholders
+        ? `SELECT COUNT(*)::text AS count FROM news_articles
+           WHERE (external_id IS NULL OR external_id NOT LIKE 'seed-%')
+             AND source NOT IN ('Kestrel Macro Wire', 'Kestrel Digital Desk', 'Kestrel Wire')`
+        : 'SELECT COUNT(*)::text AS count FROM news_articles'
+    );
+    const isSimulated = shouldSeedPlaceholderNewsAndCalendar();
     res.json({
-      provider: config.marketData.finnhubApiKey ? 'finnhub' : 'kestrel-seed',
+      provider: config.marketData.finnhubApiKey ? 'finnhub' : isSimulated ? 'kestrel-seed' : 'none',
       state: newsProviderState,
       lastSyncAt: lastNewsSyncAt,
       itemCount: Number(countRes.rows[0]?.count || 0),
-      attribution: config.marketData.finnhubApiKey ? 'Market news powered by Finnhub' : 'Kestrel seed macro wire',
+      attribution: config.marketData.finnhubApiKey
+        ? 'Market news powered by Finnhub'
+        : isSimulated
+          ? 'Kestrel seed macro wire'
+          : 'No live news provider configured',
       disclaimer: 'Informational market news only.',
     });
   })
@@ -247,9 +282,11 @@ calendarRouter.get(
   asyncHandler(async (req, res) => {
     const page = Math.max(0, Number(req.query.page) || 0);
     const size = Math.max(1, Math.min(100, Number(req.query.size) || 50));
+    const excludePlaceholders = !shouldSeedPlaceholderNewsAndCalendar();
     const r = await query(
       `SELECT * FROM economic_events
        WHERE event_time >= NOW() - INTERVAL '3 days'
+         ${excludePlaceholders ? "AND (external_key IS NULL OR external_key NOT LIKE 'seed-%')" : ''}
        ORDER BY event_time ASC
        LIMIT $1 OFFSET $2`,
       [size, page * size]
