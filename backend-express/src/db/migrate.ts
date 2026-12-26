@@ -8,34 +8,10 @@ import { SCHEMA_SQL } from './schemaSql.js';
 export async function runMigrations(): Promise<void> {
   await pool.query(SCHEMA_SQL);
 
-  // NOTE (Phase 1): Automatic deletion of simulated candles is intentionally disabled
-  // until the read-only candle audit (src/scripts/auditCandles.ts) is reviewed and a
-  // repair plan is explicitly approved.
-
-  // Strip closed-market weekend bars (Fri 17:00 NY -> Sun 17:00 NY) for non-Crypto assets
-  // so Forex/Metals/Indices charts match TradingView without flat 48-hour weekend plateaus
-  await query(
-    `DELETE FROM candles c
-     USING symbols s
-     WHERE c.symbol_id = s.id
-       AND UPPER(s.asset_class) <> 'CRYPTO'
-       AND (
-         (
-           c.timeframe IN ('1m', '5m', '15m', '30m', '1h', '4h')
-           AND (
-             (EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 5
-               AND EXTRACT(HOUR FROM c.open_time AT TIME ZONE 'America/New_York') >= 17)
-             OR EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 6
-             OR (EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 0
-               AND EXTRACT(HOUR FROM c.open_time AT TIME ZONE 'America/New_York') < 17)
-           )
-         )
-         OR (
-           c.timeframe = '1D'
-           AND EXTRACT(DOW FROM c.open_time AT TIME ZONE 'America/New_York') = 6
-         )
-       )`
-  ).catch(() => {});
+  // NOTE (Phase 1): All automatic startup candle deletions (both simulated bars and
+  // weekend bars) are intentionally disabled until the read-only audit
+  // (src/scripts/auditCandles.ts) is reviewed and a repair plan is explicitly approved.
+  // Weekend candles remain filtered out at read time in ohlcEngine.ts so charts are unchanged.
 
   // Bootstrap admin user if configured via env vars
   if (config.adminEmail && config.adminPassword) {

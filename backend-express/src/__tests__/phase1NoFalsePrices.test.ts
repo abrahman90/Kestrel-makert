@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { eventBus } from '../services/eventBus.js';
 import {
   buildPersistCandlesUpsertSql,
+  filterClosedMarketWeekendBars,
   HIDDEN_NO_LIVE_SOURCE_SYMBOLS,
   isCandleBarClosed,
   isSymbolHiddenInLiveMode,
@@ -12,6 +13,7 @@ import {
   STALE_QUOTE_THRESHOLD_SEC,
 } from '../services/marketData/ohlcEngine.js';
 import { isQuoteEligibleForAlert } from '../services/marketData/alertEngine.js';
+import { shouldSeedPlaceholderNewsAndCalendar } from '../routes/news.js';
 import { isOhlcMismatch } from '../scripts/auditCandles.js';
 
 function createEngineWithSymbols(symbols: Array<{ id: number; symbol: string; assetClass: string; category: 'Forex' | 'Crypto' | 'Stocks' | 'Indices' | 'Commodities'; decimals: number }>) {
@@ -495,5 +497,80 @@ describe('Phase 1: Remove false prices & real-only alert evaluation', () => {
       5
     );
     assert.equal(corrupted.mismatch, true);
+  });
+
+  it('filters stored weekend candles on read for Forex/Metals/Indices while preserving 24/7 Crypto (without DB deletes)', async () => {
+    // 2026-12-18 is Friday (EST = UTC-5):
+    //   15:00 NY = 20:00 UTC (OPEN)
+    //   18:00 NY = 23:00 UTC (CLOSED weekend)
+    // 2026-12-19 Saturday 12:00 NY = 17:00 UTC (CLOSED weekend)
+    // 2026-12-20 Sunday 10:00 NY = 15:00 UTC (CLOSED weekend)
+    // 2026-12-20 Sunday 18:00 NY = 23:00 UTC (OPEN)
+    const friOpen = Math.floor(Date.UTC(2026, 11, 18, 20, 0, 0) / 1000);
+    const friClosed = Math.floor(Date.UTC(2026, 11, 18, 23, 0, 0) / 1000);
+    const satClosed = Math.floor(Date.UTC(2026, 11, 19, 17, 0, 0) / 1000);
+    const sunClosed = Math.floor(Date.UTC(2026, 11, 20, 15, 0, 0) / 1000);
+    const sunOpen = Math.floor(Date.UTC(2026, 11, 20, 23, 0, 0) / 1000);
+
+    const rawStoredBars = [friOpen, friClosed, satClosed, sunClosed, sunOpen].map((t) => ({
+      time: t,
+      open: 1.08,
+      high: 1.081,
+      low: 1.079,
+      close: 1.0805,
+      volume: 50,
+      dataSource: 'biquote',
+    }));
+
+    // Direct filter check
+    const fxFiltered = filterClosedMarketWeekendBars(rawStoredBars, 'Forex', '1h');
+    assert.deepEqual(
+      fxFiltered.map((b) => b.time),
+      [friOpen, sunOpen]
+    );
+    const cryptoFiltered = filterClosedMarketWeekendBars(rawStoredBars, 'Crypto', '1h');
+    assert.equal(cryptoFiltered.length, 5);
+
+    // End-to-end MarketDataEngine.getCandles() read path check with stubbed stored query
+    const engine = createEngineWithSymbols([
+      { id: 1, symbol: 'EUR/USD', assetClass: 'FOREX', category: 'Forex', decimals: 5 },
+      { id: 2, symbol: 'BTC/USD', assetClass: 'CRYPTO', category: 'Crypto', decimals: 2 },
+    ]);
+    const internal = engine as unknown as {
+      newestTimeCache: { set: (k: string, v: number) => void };
+      queryStoredCandles: () => Promise<typeof rawStoredBars>;
+      fetchExternalCandles: () => Promise<typeof rawStoredBars>;
+    };
+    internal.newestTimeCache.set('EUR/USD|1h', sunOpen);
+    internal.newestTimeCache.set('BTC/USD|1h', sunOpen);
+    internal.queryStoredCandles = async () => rawStoredBars;
+    internal.fetchExternalCandles = async () => [];
+
+    const fxRead = await engine.getCandles({
+      symbol: 'EUR/USD',
+      timeframe: '1h',
+      limit: 50,
+      before: sunOpen + 3600,
+      maxHistoryBars: 5000,
+    });
+    assert.deepEqual(
+      fxRead.candles.map((c) => c.time),
+      [friOpen, sunOpen]
+    );
+
+    const btcRead = await engine.getCandles({
+      symbol: 'BTC/USD',
+      timeframe: '1h',
+      limit: 50,
+      before: sunOpen + 3600,
+      maxHistoryBars: 5000,
+    });
+    assert.equal(btcRead.candles.length, 5);
+  });
+
+  it('disables placeholder news articles and economic calendar seeding in live mode', () => {
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('live'), false);
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('LIVE'), false);
+    assert.equal(shouldSeedPlaceholderNewsAndCalendar('simulated'), true);
   });
 });

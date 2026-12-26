@@ -107,6 +107,22 @@ export interface SuspiciousAlertItem {
   reasons: string[];
 }
 
+export interface PlaceholderNewsItem {
+  id: string;
+  externalId: string | null;
+  source: string;
+  title: string;
+  publishedAtIso: string;
+}
+
+export interface PlaceholderEventItem {
+  id: string;
+  externalKey: string | null;
+  currency: string;
+  eventName: string;
+  eventTimeIso: string;
+}
+
 export interface AuditReport {
   generatedAtIso: string;
   readOnlyVerified: true;
@@ -123,6 +139,8 @@ export interface AuditReport {
   activeAlertsOnHiddenStocks: SuspiciousAlertItem[];
   suspiciousTriggeredAlerts: SuspiciousAlertItem[];
   unverifiableTriggeredAlertsCount: number;
+  placeholderNewsArticles: PlaceholderNewsItem[];
+  placeholderEconomicEvents: PlaceholderEventItem[];
 }
 
 export function isOhlcMismatch(
@@ -532,6 +550,48 @@ async function runAudit(): Promise<AuditReport> {
       }
     }
 
+    // --- Read-Only Placeholder News & Economic Calendar Audit ---
+    const placeholderNewsRes = await client.query<{
+      id: string;
+      external_id: string | null;
+      source: string;
+      title: string;
+      published_at: Date;
+    }>(
+      `SELECT id, external_id, source, title, published_at
+       FROM news_articles
+       WHERE external_id LIKE 'seed-%'
+          OR source IN ('Kestrel Macro Wire', 'Kestrel Digital Desk', 'Kestrel Wire')
+       ORDER BY published_at DESC`
+    );
+    const placeholderNewsArticles: PlaceholderNewsItem[] = placeholderNewsRes.rows.map((r) => ({
+      id: r.id,
+      externalId: r.external_id,
+      source: r.source,
+      title: r.title,
+      publishedAtIso: r.published_at.toISOString(),
+    }));
+
+    const placeholderEventsRes = await client.query<{
+      id: string;
+      external_key: string | null;
+      currency: string;
+      event_name: string;
+      event_time: Date;
+    }>(
+      `SELECT id, external_key, currency, event_name, event_time
+       FROM economic_events
+       WHERE external_key LIKE 'seed-%'
+       ORDER BY event_time ASC`
+    );
+    const placeholderEconomicEvents: PlaceholderEventItem[] = placeholderEventsRes.rows.map((r) => ({
+      id: r.id,
+      externalKey: r.external_key,
+      currency: r.currency,
+      eventName: r.event_name,
+      eventTimeIso: r.event_time.toISOString(),
+    }));
+
     await client.query('ROLLBACK');
 
     const report: AuditReport = {
@@ -550,6 +610,8 @@ async function runAudit(): Promise<AuditReport> {
       activeAlertsOnHiddenStocks,
       suspiciousTriggeredAlerts,
       unverifiableTriggeredAlertsCount,
+      placeholderNewsArticles,
+      placeholderEconomicEvents,
     };
 
     if (asJson) {
@@ -636,6 +698,30 @@ function printHumanReport(report: AuditReport): void {
     console.log(
       `   (${report.unverifiableTriggeredAlertsCount} older triggered alert(s) fell outside fresh 1D provider lookback and could not be verified.)`
     );
+  }
+
+  console.log('\n6. PLACEHOLDER NEWS ARTICLES ALREADY IN DATABASE');
+  if (report.placeholderNewsArticles.length === 0) {
+    console.log('   None.');
+  } else {
+    console.log(`   Count: ${report.placeholderNewsArticles.length}`);
+    for (const n of report.placeholderNewsArticles) {
+      console.log(
+        `   [${n.id}] key=${n.externalId ?? 'null'} | ${n.source} | ${n.publishedAtIso} | ${n.title}`
+      );
+    }
+  }
+
+  console.log('\n7. PLACEHOLDER ECONOMIC CALENDAR EVENTS ALREADY IN DATABASE');
+  if (report.placeholderEconomicEvents.length === 0) {
+    console.log('   None.');
+  } else {
+    console.log(`   Count: ${report.placeholderEconomicEvents.length}`);
+    for (const e of report.placeholderEconomicEvents) {
+      console.log(
+        `   [${e.id}] key=${e.externalKey ?? 'null'} | ${e.currency} | ${e.eventTimeIso} | ${e.eventName}`
+      );
+    }
   }
   console.log('\nNOTE: No rows were deleted or updated. Share this output to approve a repair plan.');
 }
